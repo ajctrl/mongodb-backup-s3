@@ -2,7 +2,7 @@
 # Configure S3 in .env, then: docker compose --env-file .env up -d --build
 services:
   config-init:
-    image: busybox:1.37
+    image: busybox:1.38
     user: "0:0"
     volumes:
       - mongodb-config:/bootstrap
