@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG GO_VERSION=1.26
+ARG GO_VERSION=1.27
 ARG UBUNTU_VERSION=24.04
 
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
