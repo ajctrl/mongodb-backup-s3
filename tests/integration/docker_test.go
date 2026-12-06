@@ -39,7 +39,7 @@ import (
 
 const (
 	defaultMongoTestImage = "mongo:8.0.38"
-	defaultS3TestImage    = "docker.io/pgsty/silo:RELEASE.2026-10-18T00-00-00Z-distroless@sha256:472f59c7be537571f0f9a2ee6b8fe033a220939d521255bd4bf5339e53db7218"
+	defaultS3TestImage    = "docker.io/pgsty/silo:RELEASE.2026-11-12T00-00-00Z-distroless@sha256:a72e17773bdeb151999f9bf9d3bd842fb03850a577b730ab8c63343bb1f468fd"
 	testPassword          = "integration-password"
 	testReplicaKey        = "aW50ZWdyYXRpb24tb25seS1yZXBsaWNhLWtleQ=="
 	testConfig            = "replication:\n  replSetName: source\nsecurity:\n  authorization: enabled\n"
