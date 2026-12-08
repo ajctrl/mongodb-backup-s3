@@ -15,7 +15,7 @@ env:
 
 jobs:
   unit:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -43,7 +43,7 @@ jobs:
         run: test -z "$(gofmt -l cmd internal tests)"
 
   publication-test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     services:
       registry:
         image: registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
@@ -141,7 +141,7 @@ jobs:
   publish:
     needs: [unit, integration, publication-test]
     if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write
@@ -197,7 +197,7 @@ jobs:
   latest:
     needs: publish
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write
