@@ -18,7 +18,7 @@ Designed for self-managed replica sets. Sharded clusters, standalone servers, an
 ## Usage
 
 Supports Linux amd64 / arm64 and includes `mongodump` and `mongorestore` from MongoDB Database Tools **100.20.1**.
-Integration tests target MongoDB 8.0.38. Verify restores with the same Server / FCV / Tools combination used in production.
+Integration tests target MongoDB 8.3.18. Verify restores with the same Server / FCV / Tools combination used in production.
 
 The image uses a custom distroless runtime built from `scratch`, with MongoDB Tools, GPG,
 their matching Ubuntu libraries, CA certificates, and timezone data. It contains no shell or package manager.
