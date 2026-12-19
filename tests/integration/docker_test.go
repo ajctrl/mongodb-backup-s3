@@ -38,7 +38,7 @@ import (
 )
 
 const (
-	defaultMongoTestImage = "mongo:8.0.38"
+	defaultMongoTestImage = "mongo:9.0.9"
 	defaultS3TestImage    = "docker.io/pgsty/silo:RELEASE.2026-12-16T00-00-00Z-distroless@sha256:48f08ae4e9e666cd609b71261c87d339b7f7b05ca9678296f5e19f954cc03cbb"
 	testPassword          = "integration-password"
 	testReplicaKey        = "aW50ZWdyYXRpb24tb25seS1yZXBsaWNhLWtleQ=="
