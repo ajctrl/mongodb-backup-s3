@@ -52,7 +52,7 @@ func TestBackupFilenamePolicy(t *testing.T) {
 				if key != fixed || string(store.objects[fixed]) == "previous backup" {
 					t.Fatalf("expected fixed key %q to be updated, uploaded %q", fixed, key)
 				}
-			} else if !a.Config.isTimestampBackup("", key) || string(store.objects[fixed]) != "previous backup" {
+			} else if _, ok := a.Config.generationFromKey("", key); !ok || string(store.objects[fixed]) != "previous backup" {
 				t.Fatalf("expected a new generation alongside the previous fixed backup, uploaded %q", key)
 			}
 			if !strings.Contains(output.String(), fmt.Sprintf("Backup complete: full replica set (key: %q)", key)) {
@@ -207,12 +207,49 @@ func TestModeScopeAndRetentionMatching(t *testing.T) {
 		t.Fatal("incorrect scoped layout")
 	}
 	for _, key := range []string{db.backupKey("app", stamp), full.fixedKey(""), "backups/full/sub/2026-09-13T03:00:00.zip", "backups/full/notes.zip", "backups/full/2026-09-13T03:00:00.zip.bak"} {
-		if full.isTimestampBackup("", key) {
+		if _, ok := full.generationFromKey("", key); ok {
 			t.Fatalf("unsafe retention match %s", key)
 		}
 	}
-	if !full.isTimestampBackup("", full.backupKey("", stamp)) {
+	if _, ok := full.generationFromKey("", full.backupKey("", stamp)); !ok {
 		t.Fatal("timestamp not matched")
+	}
+}
+
+func TestMixedEncryptionRestoreAndRetention(t *testing.T) {
+	const passphrase = "unit gpg passphrase"
+	for _, tc := range []struct{ name, old, current string }{
+		{"enable encryption", "", passphrase},
+		{"disable encryption", passphrase, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, store, _, _ := newAppTest(t, "full")
+			a.Config.Passphrase = tc.old
+			if err := a.Backup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			old := store.lastUploadedKey
+			now := a.now()
+			store.modified[old] = now.Add(-72 * time.Hour)
+			a.Config.Passphrase = tc.current
+			if err := a.Backup(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			current := store.lastUploadedKey
+
+			// The latest compatible backup may be older than the newest object.
+			a.Config.Passphrase = tc.old
+			if err := a.Restore(t.Context(), nil); err != nil || store.downloadedKey != old {
+				t.Fatalf("expected %q, downloaded %q, err=%v", old, store.downloadedKey, err)
+			}
+			a.Config.Passphrase = tc.current
+			if err := a.removeOldBackups(t.Context(), "", current, now, now, 1); err != nil {
+				t.Fatal(err)
+			}
+			if len(store.deleted) != 1 || store.deleted[0] != old {
+				t.Fatalf("expected retention to delete only %q, deleted %v", old, store.deleted)
+			}
+		})
 	}
 }
 

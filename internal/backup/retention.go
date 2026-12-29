@@ -30,7 +30,7 @@ func (a *App) removeOldBackups(ctx context.Context, db, publishedKey string, sta
 	enc := gob.NewEncoder(buffer)
 	var published, newest time.Time
 	err = a.Store.Walk(ctx, a.Config.timestampPrefix(db), func(obj storage.Object) error {
-		managed := a.Config.isTimestampBackup(db, obj.Key)
+		_, managed := a.Config.generationFromKey(db, obj.Key)
 		if !managed && obj.Key != publishedKey {
 			return nil
 		}

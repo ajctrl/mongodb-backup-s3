@@ -24,16 +24,13 @@ func (c Config) explicitDatabases() []string {
 	if len(c.Databases) > 0 {
 		return c.Databases
 	}
-	if c.Database != "" {
-		return []string{c.Database}
-	}
-	return nil
+	return []string{c.Database}
 }
 
 func (c Config) validateDatabaseSelection() error {
-	names := c.explicitDatabases()
+	explicit := c.Database != "" || len(c.Databases) > 0
 	if c.BackupAll == "true" {
-		if len(names) > 0 {
+		if explicit {
 			return fmt.Errorf("MONGODB_BACKUP_ALL cannot be combined with explicit databases")
 		}
 		for _, name := range c.Exclude {
@@ -43,13 +40,13 @@ func (c Config) validateDatabaseSelection() error {
 		}
 		return nil
 	}
-	if len(names) == 0 {
+	if !explicit {
 		return fmt.Errorf("set MONGODB_DATABASE, MONGODB_DATABASES or MONGODB_BACKUP_ALL=true")
 	}
 	if len(c.Exclude) > 0 {
 		return fmt.Errorf("MONGODB_DATABASES_EXCLUDE requires MONGODB_BACKUP_ALL=true")
 	}
-	return validateDatabases(names)
+	return validateDatabases(c.explicitDatabases())
 }
 
 func (a *App) backupSelection(ctx context.Context, source Source) (string, []string, error) {

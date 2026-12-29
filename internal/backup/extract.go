@@ -17,10 +17,11 @@ func (a *App) ExtractConfig(ctx context.Context, dest string, args []string) err
 	if dest == "" {
 		return fmt.Errorf("extract-config requires an output directory")
 	}
-	if _, _, err := a.validateRestore(args); err != nil {
+	selection, err := a.Config.validateRestore(args)
+	if err != nil {
 		return err
 	}
-	dest, err := filepath.Abs(dest)
+	dest, err = filepath.Abs(dest)
 	if err != nil {
 		return err
 	}
@@ -33,7 +34,7 @@ func (a *App) ExtractConfig(ctx context.Context, dest string, args []string) err
 	}
 	defer os.RemoveAll(dir)
 	return a.withRunner(nil, func(r commandRunner) error {
-		return a.withBundle(ctx, args, r, func(z *zip.Reader, _ Manifest) error {
+		return a.withBundle(ctx, selection, r, func(z *zip.Reader, _ Manifest) error {
 			if err := extractConfiguration(ctx, z, dir, dest); err != nil {
 				return err
 			}

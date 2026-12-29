@@ -39,8 +39,8 @@ type Snapshot struct {
 type mongoSource struct {
 	client *mongo.Client
 	pref   *readpref.ReadPref
-	// A direct member connection borrows the original replica set client
-	// for primary-only commands. Close only owns client.
+	// Direct connections borrow the original replica set client for primary
+	// commands. Close disconnects only the member client.
 	topology *mongo.Client
 }
 

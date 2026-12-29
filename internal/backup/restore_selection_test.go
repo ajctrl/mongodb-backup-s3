@@ -30,7 +30,7 @@ func TestLatestRestoreUsesManifestCompletionForS3TimestampTies(t *testing.T) {
 			}
 			// The newer manifest must win even though its random ID sorts first.
 			if err := a.withRunner(nil, func(r commandRunner) error {
-				return a.withBundle(t.Context(), nil, r, func(_ *zip.Reader, m Manifest) error {
+				return a.withBundle(t.Context(), restoreSelection{}, r, func(_ *zip.Reader, m Manifest) error {
 					if !m.CompletedAt.Equal(base.Add(500 * time.Millisecond)) {
 						t.Fatalf("restored older tied generation: %s", m.CompletedAt)
 					}

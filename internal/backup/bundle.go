@@ -19,6 +19,12 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	dataArchive     = "data.archive.gz"
+	authArchive     = "auth.archive.gz"
+	maxManifestSize = 4 * 1024 * 1024
+)
+
 type FileRecord struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
@@ -55,9 +61,15 @@ func (w *countingHashWriter) Write(p []byte) (int, error) {
 
 // ZIP64 supports unknown stream lengths: no full dump is staged on disk or RAM.
 // The ZIP footer and successful EOF are published only after every component succeeds.
-func (a *App) writeBundle(ctx context.Context, out io.Writer, r commandRunner, source Source, db string, snapshot Snapshot, toolsVersion string, started time.Time) error {
+func (a *App) writeBundle(ctx context.Context, out io.Writer, d *databaseDump, started time.Time) error {
 	z := zip.NewWriter(out)
-	m := Manifest{FormatVersion: 1, Mode: a.Config.BackupMode, Database: db, Oplog: a.Config.BackupMode == "full", StartedAt: started, ServerVersion: snapshot.ServerVersion, FCV: snapshot.FCV, ToolsVersion: toolsVersion, ConfigIncluded: a.Config.ConfigDir != "", Files: map[string]FileRecord{}}
+	m := Manifest{
+		FormatVersion: 1, Mode: a.Config.BackupMode, Database: d.name,
+		Oplog: a.Config.BackupMode == ModeFull, StartedAt: started,
+		ServerVersion: d.snapshot.ServerVersion, FCV: d.snapshot.FCV,
+		ToolsVersion: d.toolsVersion, ConfigIncluded: a.Config.ConfigDir != "",
+		Files: make(map[string]FileRecord),
+	}
 	add := func(name string, produce func(io.Writer) error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -84,9 +96,9 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, r commandRunner, s
 		m.Files[name] = FileRecord{Size: w.n, SHA256: hex.EncodeToString(w.hash.Sum(nil))}
 		return nil
 	}
-	hasMetadata := a.Config.BackupMode != "partial" || len(snapshot.ReplicaSet) > 0
+	hasMetadata := a.Config.BackupMode != ModePartial || len(d.snapshot.ReplicaSet) > 0
 	if hasMetadata {
-		if err := add("replica-set.json", func(w io.Writer) error { _, err := w.Write(snapshot.ReplicaSet); return err }); err != nil {
+		if err := add("replica-set.json", func(w io.Writer) error { _, err := w.Write(d.snapshot.ReplicaSet); return err }); err != nil {
 			return err
 		}
 	}
@@ -96,52 +108,23 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, r commandRunner, s
 	}); err != nil {
 		return err
 	}
-	if m.Mode == "per-database" {
-		if err := checkDatabase(ctx, source, db, false); err != nil {
+	if m.Mode == ModePerDatabase {
+		if err := checkDatabase(ctx, d.source, d.name, false); err != nil {
 			return err
 		}
 	}
-	if err := add("data.archive.gz", func(w io.Writer) error { return r.run(ctx, w, "mongodump", a.dumpArgs(db, false)...) }); err != nil {
+	if err := add(dataArchive, func(w io.Writer) error { return d.runner.run(ctx, w, "mongodump", a.dumpArgs(d, false)...) }); err != nil {
 		return err
 	}
-	if a.Config.BackupMode == "per-database" {
+	if a.Config.BackupMode == ModePerDatabase {
 		// MongoDB users can be defined on admin while granting access to app DBs.
 		// Preserve the complete admin authentication catalog, restored explicitly.
-		if err := add("auth.archive.gz", func(w io.Writer) error { return r.run(ctx, w, "mongodump", a.dumpArgs(db, true)...) }); err != nil {
+		if err := add(authArchive, func(w io.Writer) error { return d.runner.run(ctx, w, "mongodump", a.dumpArgs(d, true)...) }); err != nil {
 			return err
 		}
 	}
-	after, err := source.Inspect(ctx, m.Mode)
-	if err != nil {
+	if err := a.verifyDump(ctx, d, &m); err != nil {
 		return err
-	}
-	if snapshot.ElectionID != after.ElectionID {
-		return fmt.Errorf("primary election changed during backup")
-	}
-	if !bytes.Equal(snapshot.ReplicaSet, after.ReplicaSet) || snapshot.FCV != after.FCV || snapshot.ServerVersion != after.ServerVersion {
-		return fmt.Errorf("replica set configuration or server version changed during backup")
-	}
-	// Recheck before the producer can signal EOF and S3 can publish the object.
-	switch m.Mode {
-	case "full":
-		names, err := source.Databases(ctx, false, "")
-		if err != nil {
-			return fmt.Errorf("%w: %w", errFullInventoryLost, err)
-		}
-		if err := validateFullInventory(names); err != nil {
-			return err
-		}
-		m.ObservedDatabases = names
-		excluded := append(snapshot.ExcludedConfigCollections, after.ExcludedConfigCollections...)
-		slices.Sort(excluded)
-		m.ExcludedConfigCollections = slices.Compact(excluded)
-		if len(m.ExcludedConfigCollections) > 0 {
-			fmt.Fprintf(a.Err, "Warning: full dump excludes these config database collections: %q. Recorded in manifest.\n", m.ExcludedConfigCollections)
-		}
-	case "partial", "per-database":
-		if err := checkDatabase(ctx, source, db, m.Mode == "partial"); err != nil {
-			return err
-		}
 	}
 	m.CompletedAt = a.now().UTC()
 	if err := m.validateMetadata(); err != nil {
@@ -151,7 +134,7 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, r commandRunner, s
 	if err != nil {
 		return err
 	}
-	if len(manifest) > 4*1024*1024 {
+	if len(manifest) > maxManifestSize {
 		return fmt.Errorf("backup manifest exceeds 4 MiB; reduce configuration file count")
 	}
 	w, err := z.CreateHeader(&zip.FileHeader{Name: "manifest.json", Method: zip.Deflate})
@@ -167,19 +150,56 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, r commandRunner, s
 	return z.Close()
 }
 
+func (a *App) verifyDump(ctx context.Context, d *databaseDump, m *Manifest) error {
+	snapshot := d.snapshot
+	after, err := d.source.Inspect(ctx, m.Mode)
+	if err != nil {
+		return err
+	}
+	if snapshot.ElectionID != after.ElectionID {
+		return fmt.Errorf("primary election changed during backup")
+	}
+	if !bytes.Equal(snapshot.ReplicaSet, after.ReplicaSet) || snapshot.FCV != after.FCV || snapshot.ServerVersion != after.ServerVersion {
+		return fmt.Errorf("replica set configuration or server version changed during backup")
+	}
+	// Recheck before the producer can signal EOF and S3 can publish the object.
+	switch m.Mode {
+	case ModeFull:
+		names, err := d.source.Databases(ctx, false, "")
+		if err != nil {
+			return fmt.Errorf("%w: %w", errFullInventoryLost, err)
+		}
+		if err := validateFullInventory(names); err != nil {
+			return err
+		}
+		m.ObservedDatabases = names
+		excluded := append(snapshot.ExcludedConfigCollections, after.ExcludedConfigCollections...)
+		slices.Sort(excluded)
+		m.ExcludedConfigCollections = slices.Compact(excluded)
+		if len(m.ExcludedConfigCollections) > 0 {
+			fmt.Fprintf(a.Err, "Warning: full dump excludes these config database collections: %q. Recorded in manifest.\n", m.ExcludedConfigCollections)
+		}
+	case ModePartial, ModePerDatabase:
+		if err := checkDatabase(ctx, d.source, d.name, m.Mode == ModePartial); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m Manifest) validateMetadata() error {
 	// Even a dump of an empty collection has a nonempty archive header.
 	// Check both when publishing and when reading an existing bundle.
-	for _, name := range []string{"data.archive.gz", "auth.archive.gz"} {
+	for _, name := range []string{dataArchive, authArchive} {
 		if file, ok := m.Files[name]; ok && file.Size == 0 {
 			return fmt.Errorf("empty MongoDB archive %q", name)
 		}
 	}
 	_, hasMetadata := m.Files["replica-set.json"]
-	if !hasMetadata && m.Mode != "partial" {
+	if !hasMetadata && m.Mode != ModePartial {
 		return fmt.Errorf("missing replica metadata")
 	}
-	if m.Mode != "partial" && (m.ServerVersion == "" || m.FCV == "") {
+	if m.Mode != ModePartial && (m.ServerVersion == "" || m.FCV == "") {
 		return fmt.Errorf("inconsistent replica metadata")
 	}
 	if m.ToolsVersion == "" || m.StartedAt.IsZero() || m.CompletedAt.IsZero() {
@@ -197,7 +217,7 @@ func safeMember(name string) bool {
 }
 
 func allowedMember(name string) bool {
-	return name == "manifest.json" || name == "replica-set.json" || name == "data.archive.gz" || name == "auth.archive.gz" || strings.HasPrefix(name, "config/")
+	return name == "manifest.json" || name == "replica-set.json" || name == dataArchive || name == authArchive || strings.HasPrefix(name, "config/")
 }
 
 // validateBundle reads every member to EOF (ZIP CRC + manifest SHA-256) before
@@ -215,34 +235,34 @@ func validateBundle(ctx context.Context, z *zip.Reader, c Config) (Manifest, err
 		files[f.Name] = f
 	}
 	mf := files["manifest.json"]
-	if mf == nil || mf.UncompressedSize64 > 4*1024*1024 {
+	if mf == nil || mf.UncompressedSize64 > maxManifestSize {
 		return m, fmt.Errorf("missing or oversized backup manifest")
 	}
 	r, err := mf.Open()
 	if err != nil {
 		return m, err
 	}
-	b, err := io.ReadAll(io.LimitReader(r, 4*1024*1024+1))
+	b, err := io.ReadAll(io.LimitReader(r, maxManifestSize+1))
 	err = errors.Join(err, r.Close())
 	if err != nil {
 		return m, err
 	}
-	if len(b) > 4*1024*1024 {
+	if len(b) > maxManifestSize {
 		return m, fmt.Errorf("oversized backup manifest")
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return m, fmt.Errorf("invalid backup manifest")
 	}
-	if m.FormatVersion != 1 || m.Mode != c.BackupMode || m.Oplog != (m.Mode == "full") || m.Database != c.Database {
+	if m.FormatVersion != 1 || m.Mode != c.BackupMode || m.Oplog != (m.Mode == ModeFull) || m.Database != c.Database {
 		return m, fmt.Errorf("backup manifest does not match selected mode/database")
 	}
 	if err := m.validateMetadata(); err != nil {
 		return m, err
 	}
-	if files["data.archive.gz"] == nil || (m.Mode == "per-database" && files["auth.archive.gz"] == nil) {
+	if files[dataArchive] == nil || (m.Mode == ModePerDatabase && files[authArchive] == nil) {
 		return m, fmt.Errorf("backup is missing required components")
 	}
-	if m.Mode != "per-database" && files["auth.archive.gz"] != nil {
+	if m.Mode != ModePerDatabase && files[authArchive] != nil {
 		return m, fmt.Errorf("unexpected authentication archive in %s bundle", m.Mode)
 	}
 	if len(m.Files) != len(files)-1 {

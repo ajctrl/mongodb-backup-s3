@@ -83,7 +83,7 @@ func TestFallbackPrimaryRequiresRequestedMajoritySnapshot(t *testing.T) {
 			source := mongoSource{client: client, pref: readpref.Primary()}
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
-			pinned, _, err := source.dumpMember(ctx, "mongodb://"+host+"/?readConcernLevel="+concern)
+			pinned, _, err := source.verifiedMemberURI(ctx, "mongodb://"+host+"/?readConcernLevel="+concern)
 			if concern == "local" {
 				if err != nil || pinned == "" {
 					t.Fatalf("local primary selection: %q, %v", pinned, err)

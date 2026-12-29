@@ -12,42 +12,47 @@ import (
 	"github.com/ajctrl/mongodb-backup-s3/internal/storage"
 )
 
-func (a *App) validateRestore(args []string) (string, string, error) {
-	c := a.Config
-	if c.BackupMode == "full" {
-		if c.Database != "" || len(c.Databases) > 0 || len(c.Exclude) > 0 || c.BackupAll == "true" {
-			return "", "", fmt.Errorf("full restore requires clearing database selectors")
+// An empty key requests the latest matching generation.
+type restoreSelection struct {
+	key       string
+	versionID string
+}
+
+func (c Config) validateRestore(args []string) (restoreSelection, error) {
+	if c.BackupMode == ModeFull {
+		if c.hasDatabaseSelectors() {
+			return restoreSelection{}, fmt.Errorf("full restore requires clearing database selectors")
 		}
 	} else {
 		if err := validateDatabases([]string{c.Database}); err != nil {
-			return "", "", fmt.Errorf("set MONGODB_DATABASE to the database to restore: %w", err)
+			return restoreSelection{}, fmt.Errorf("set MONGODB_DATABASE to the database to restore: %w", err)
 		}
-		if len(c.Databases) > 0 || len(c.Exclude) > 0 || c.BackupAll == "true" {
-			return "", "", fmt.Errorf("per-database restore accepts only MONGODB_DATABASE")
+		if c.hasListOrDiscoverySelectors() {
+			return restoreSelection{}, fmt.Errorf("per-database restore accepts only MONGODB_DATABASE")
 		}
 	}
 	switch len(args) {
 	case 0:
-		return "", "", nil
+		return restoreSelection{}, nil
 	case 1:
-		if c.FilenameMode != "timestamp" || !validGeneration(args[0]) {
+		if c.FilenameMode != FilenameTimestamp || !validGeneration(args[0]) {
 			break
 		}
-		return args[0], "", nil
+		return restoreSelection{key: c.generationKey(c.Database, args[0])}, nil
 	case 2:
-		if c.FilenameMode == "fixed" && args[0] == "--version-id" && args[1] != "" {
+		if c.FilenameMode == FilenameFixed && args[0] == "--version-id" && args[1] != "" {
 			if args[1] == "null" {
-				return "", "", fmt.Errorf("S3 null versions are mutable; specify an immutable version ID or a timestamp generation")
+				return restoreSelection{}, fmt.Errorf("S3 null versions are mutable; specify an immutable version ID or a timestamp generation")
 			}
-			return "", args[1], nil
+			return restoreSelection{key: c.fixedKey(c.Database), versionID: args[1]}, nil
 		}
 	}
-	return "", "", fmt.Errorf("use [generation] in timestamp mode or [--version-id ID] in fixed mode")
+	return restoreSelection{}, fmt.Errorf("use [generation] in timestamp mode or [--version-id ID] in fixed mode")
 }
 
 func (a *App) Restore(ctx context.Context, args []string) error { return a.restore(ctx, args, false) }
 func (a *App) RestoreAuth(ctx context.Context, args []string) error {
-	if a.Config.BackupMode != "per-database" {
+	if a.Config.BackupMode != ModePerDatabase {
 		return fmt.Errorf("restore-auth requires per-database mode; full restore includes authentication and partial backups contain application data only")
 	}
 	return a.restore(ctx, args, true)
@@ -57,7 +62,8 @@ func (a *App) restore(ctx context.Context, args []string, auth bool) error {
 	if err := a.Config.requireRestoreConnection(); err != nil {
 		return err
 	}
-	if _, _, err := a.validateRestore(args); err != nil {
+	selection, err := a.Config.validateRestore(args)
+	if err != nil {
 		return err
 	}
 	lock, err := acquireLock(a.lockPath)
@@ -66,66 +72,70 @@ func (a *App) restore(ctx context.Context, args []string, auth bool) error {
 	}
 	defer lock.Close()
 	return a.withRunner(lock, func(r commandRunner) error {
-		return a.withBundle(ctx, args, r, func(z *zip.Reader, m Manifest) error {
-			if len(m.ExcludedConfigCollections) > 0 {
-				fmt.Fprintf(a.Err, "Warning: this backup excludes config database collections %q.\n", m.ExcludedConfigCollections)
-			}
-			if m.Oplog || a.Config.RestoreDrop {
-				if err := a.checkRestoreVersions(ctx, m); err != nil {
-					return err
-				}
-			}
-			name := "data.archive.gz"
-			if auth {
-				name = "auth.archive.gz"
-				fmt.Fprintln(a.Err, "Restoring the admin database and all saved users/roles; this affects authentication for all databases.")
-			}
-			f, err := zipMember(z, name)
-			if err != nil {
-				return err
-			}
-			// The complete bundle is already verified. Feed its compressed member
-			// directly to the tool to avoid a third full-size temporary copy.
-			// Tools may raise numParallelCollections to the archive's recorded
-			// concurrency to consume its multiplexed streams; it is not a hard cap.
-			cmd := append(a.connectionArgs(), "--archive", "--gzip", "--stopOnError", fmt.Sprintf("--numParallelCollections=%d", a.Config.ParallelCollections))
-			if a.Config.RestoreDrop {
-				cmd = append(cmd, "--drop")
-			}
-			if (auth || m.Oplog) && a.Config.RestoreDrop {
-				// Replacing a destination user's identity can invalidate the tool's
-				// authenticated connections even when its password is unchanged.
-				// Restore users/roles first, then authenticate afresh before the
-				// remaining restore reaches oplog replay or admin index creation.
-				fmt.Fprintln(a.Out, "Restoring users and roles before reconnecting...")
-				if err := a.restoreArchive(ctx, r, f, append(cmd,
-					"--nsInclude=admin.system.users", "--nsInclude=admin.system.roles",
-					"--nsInclude=admin.system.version")...); err != nil {
-					return fmt.Errorf("restore users and roles: %w", err)
-				}
-			}
-			if auth {
-				cmd = append(cmd, "--nsInclude=admin.*")
-			} else if m.Oplog {
-				cmd = append(cmd, "--oplogReplay")
-			} else {
-				// mongorestore treats '*' as a namespace wildcard. Database
-				// names on Linux may contain literal stars; backslash escapes
-				// them in the tool's pattern grammar (not shell quoting).
-				cmd = append(cmd, "--nsInclude="+strings.ReplaceAll(a.Config.Database, "*", `\*`)+".*")
-			}
-			if m.Mode == "partial" {
-				fmt.Fprintf(a.Out, "Restoring partial data for %q; cluster database inventory was unverified.\n", m.Database)
-			} else {
-				fmt.Fprintf(a.Out, "Restoring backup created with %s (MongoDB %s, FCV %s)...\n", m.ToolsVersion, m.ServerVersion, m.FCV)
-			}
-			if err := a.restoreArchive(ctx, r, f, cmd...); err != nil {
-				return fmt.Errorf("apply %s: %w", name, err)
-			}
-			fmt.Fprintln(a.Out, "Restore complete.")
-			return nil
+		return a.withBundle(ctx, selection, r, func(z *zip.Reader, m Manifest) error {
+			return a.applyBundle(ctx, r, z, m, auth)
 		})
 	})
+}
+
+func (a *App) applyBundle(ctx context.Context, r commandRunner, z *zip.Reader, m Manifest, auth bool) error {
+	if len(m.ExcludedConfigCollections) > 0 {
+		fmt.Fprintf(a.Err, "Warning: this backup excludes config database collections %q.\n", m.ExcludedConfigCollections)
+	}
+	if m.Oplog || a.Config.RestoreDrop {
+		if err := a.checkRestoreVersions(ctx, m); err != nil {
+			return err
+		}
+	}
+	name := dataArchive
+	if auth {
+		name = authArchive
+		fmt.Fprintln(a.Err, "Restoring the admin database and all saved users/roles; this affects authentication for all databases.")
+	}
+	f, err := zipMember(z, name)
+	if err != nil {
+		return err
+	}
+	// The complete bundle is already verified. Feed its compressed member
+	// directly to the tool to avoid a third full-size temporary copy.
+	// Tools may raise numParallelCollections to the archive's recorded
+	// concurrency to consume its multiplexed streams; it is not a hard cap.
+	cmd := append(a.connectionArgs(), "--archive", "--gzip", "--stopOnError", fmt.Sprintf("--numParallelCollections=%d", a.Config.ParallelCollections))
+	if a.Config.RestoreDrop {
+		cmd = append(cmd, "--drop")
+	}
+	if (auth || m.Oplog) && a.Config.RestoreDrop {
+		// Replacing a destination user's identity can invalidate the tool's
+		// authenticated connections even when its password is unchanged.
+		// Restore users/roles first, then authenticate afresh before the
+		// remaining restore reaches oplog replay or admin index creation.
+		fmt.Fprintln(a.Out, "Restoring users and roles before reconnecting...")
+		if err := a.restoreArchive(ctx, r, f, append(cmd,
+			"--nsInclude=admin.system.users", "--nsInclude=admin.system.roles",
+			"--nsInclude=admin.system.version")...); err != nil {
+			return fmt.Errorf("restore users and roles: %w", err)
+		}
+	}
+	if auth {
+		cmd = append(cmd, "--nsInclude=admin.*")
+	} else if m.Oplog {
+		cmd = append(cmd, "--oplogReplay")
+	} else {
+		// mongorestore treats '*' as a namespace wildcard. Database
+		// names on Linux may contain literal stars; backslash escapes
+		// them in the tool's pattern grammar (not shell quoting).
+		cmd = append(cmd, "--nsInclude="+strings.ReplaceAll(a.Config.Database, "*", `\*`)+".*")
+	}
+	if m.Mode == ModePartial {
+		fmt.Fprintf(a.Out, "Restoring partial data for %q; cluster database inventory was unverified.\n", m.Database)
+	} else {
+		fmt.Fprintf(a.Out, "Restoring backup created with %s (MongoDB %s, FCV %s)...\n", m.ToolsVersion, m.ServerVersion, m.FCV)
+	}
+	if err := a.restoreArchive(ctx, r, f, cmd...); err != nil {
+		return fmt.Errorf("apply %s: %w", name, err)
+	}
+	fmt.Fprintln(a.Out, "Restore complete.")
+	return nil
 }
 
 // Archives contain metadata and may contain an oplog. Permit patch updates
@@ -141,7 +151,7 @@ func (a *App) checkRestoreVersions(ctx context.Context, m Manifest) error {
 		return fmt.Errorf("destructive restore version mismatch: source MongoDB %q FCV %q, target MongoDB %q FCV %q", m.ServerVersion, m.FCV, dst.ServerVersion, dst.FCV)
 	}
 	if m.ServerVersion == "" || m.FCV == "" {
-		if m.Mode != "partial" || !a.Config.AllowUnknownSourceVersion {
+		if m.Mode != ModePartial || !a.Config.AllowUnknownSourceVersion {
 			return fmt.Errorf("source versions unknown or incomplete; destructive partial restore requires MONGODB_RESTORE_ALLOW_UNKNOWN_SOURCE_VERSION=true")
 		}
 		fmt.Fprintln(a.Err, "Warning: proceeding with destructive partial restore with incomplete source versions")
@@ -160,43 +170,42 @@ func (a *App) restoreArchive(ctx context.Context, r commandRunner, f *zip.File, 
 	return r.runInput(ctx, contextReader{ctx: ctx, r: archive}, a.Out, "mongorestore", args...)
 }
 
-func (a *App) withBundle(ctx context.Context, args []string, r commandRunner, action func(*zip.Reader, Manifest) error) error {
-	generation, version, err := a.validateRestore(args)
+func (a *App) restoreKeys(ctx context.Context, selection restoreSelection) ([]string, error) {
+	if selection.key != "" {
+		return []string{selection.key}, nil
+	}
+	c := a.Config
+	var keys []string
+	var newest time.Time
+	err := a.Store.Walk(ctx, c.timestampPrefix(c.Database), func(obj storage.Object) error {
+		if !c.matchesRestoreKey(obj.Key) {
+			return nil
+		}
+		if obj.LastModified.IsZero() {
+			return fmt.Errorf("missing LastModified for backup %q", obj.Key)
+		}
+		if obj.LastModified.After(newest) {
+			keys = []string{obj.Key}
+			newest = obj.LastModified
+		} else if obj.LastModified.Equal(newest) {
+			keys = append(keys, obj.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("no matching backup found")
+	}
+	return keys, nil
+}
+
+func (a *App) withBundle(ctx context.Context, selection restoreSelection, r commandRunner, action func(*zip.Reader, Manifest) error) error {
+	keys, err := a.restoreKeys(ctx, selection)
 	if err != nil {
 		return err
 	}
-	var keys []string
-	c := a.Config
-	if version != "" {
-		keys = []string{c.fixedKey(c.Database)}
-	} else if generation != "" {
-		keys = []string{c.timestampPrefix(c.Database) + generation + c.fileType()}
-	} else {
-		var newest time.Time
-		err := a.Store.Walk(ctx, c.timestampPrefix(c.Database), func(obj storage.Object) error {
-			fixed := c.FilenameMode == "fixed" && obj.Key == c.fixedKey(c.Database)
-			if !fixed && !(c.isTimestampBackup(c.Database, obj.Key) && strings.HasSuffix(obj.Key, c.fileType())) {
-				return nil
-			}
-			if obj.LastModified.IsZero() {
-				return fmt.Errorf("missing LastModified for backup %q", obj.Key)
-			}
-			if obj.LastModified.After(newest) {
-				keys = []string{obj.Key}
-				newest = obj.LastModified
-			} else if obj.LastModified.Equal(newest) {
-				keys = append(keys, obj.Key)
-			}
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		if len(keys) == 0 {
-			return fmt.Errorf("no matching backup found")
-		}
-	}
-
 	var selected *downloadedBundle
 	defer func() {
 		if selected != nil {
@@ -205,7 +214,7 @@ func (a *App) withBundle(ctx context.Context, args []string, r commandRunner, ac
 	}()
 	ambiguous := false
 	for _, key := range keys {
-		candidate, err := a.downloadBundle(ctx, key, version, r)
+		candidate, err := a.downloadBundle(ctx, key, selection.versionID, r)
 		if err != nil {
 			return fmt.Errorf("validate backup %q: %w", key, err)
 		}

@@ -68,6 +68,42 @@ func TestBackupAndRestoreToolModes(t *testing.T) {
 	}
 }
 
+func TestBackupFallbackIsScopedToOneRun(t *testing.T) {
+	a, store, _, _ := newAppTest(t, "full")
+	a.Config.FilenameMode = "fixed"
+	a.Config.ReadPreference = "secondary"
+	original := a.Config
+	normalSource := a.newSource
+	a.newSource = func(context.Context, Config) (Source, error) {
+		return inventorySource{&appTestSource{}, func(authorizedOnly bool) ([]string, error) {
+			if !authorizedOnly {
+				return nil, errUnauthorized
+			}
+			return []string{"app"}, nil
+		}}, nil
+	}
+	err := a.Backup(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "saved partial databases") ||
+		!strings.HasPrefix(store.lastUploadedKey, "unit/partial/app/") || store.allowOverwrite {
+		t.Fatalf("expected a partial generation, got key=%q err=%v", store.lastUploadedKey, err)
+	}
+	if !reflect.DeepEqual(a.Config, original) {
+		t.Fatal("partial backup changed the application configuration")
+	}
+
+	// A subsequent scheduled run can see the full inventory again.
+	a.newSource = normalSource
+	if err := a.Backup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(store.lastUploadedKey, "unit/full/") || store.allowOverwrite {
+		t.Fatalf("expected a full generation on retry, got %q", store.lastUploadedKey)
+	}
+	if !reflect.DeepEqual(a.Config, original) {
+		t.Fatal("full backup changed the application configuration")
+	}
+}
+
 func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
 		for _, failure := range []string{"data", "auth", "empty-data", "empty-auth", "metadata", "clock", "config", "config-filename", "upload"} {

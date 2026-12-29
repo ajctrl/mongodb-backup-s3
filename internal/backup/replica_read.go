@@ -49,7 +49,7 @@ func (s *mongoSource) selectMember(ctx context.Context, c Config) (dumpMember, e
 	if c.ReadPreference == "primary" {
 		reader = s.primary()
 	}
-	uri, election, err := reader.dumpMember(ctx, c.URI)
+	uri, election, err := reader.verifiedMemberURI(ctx, c.URI)
 	if err != nil {
 		return dumpMember{}, err
 	}
@@ -70,7 +70,7 @@ func (s *mongoSource) selectMember(ctx context.Context, c Config) (dumpMember, e
 
 // Anchor the dump to a single advertised member whose majority snapshot
 // includes the primary's last applied write at the start of this database.
-func (s *mongoSource) dumpMember(ctx context.Context, uri string) (string, bson.ObjectID, error) {
+func (s *mongoSource) verifiedMemberURI(ctx context.Context, uri string) (string, bson.ObjectID, error) {
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
 	primary := s.primary()

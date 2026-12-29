@@ -48,8 +48,8 @@ func (c Config) timestampPrefix(database string) string {
 	if p != "" {
 		p += "/"
 	}
-	if c.BackupMode == "full" {
-		return p + "full/"
+	if c.BackupMode == ModeFull {
+		return p + ModeFull + "/"
 	}
 	return p + c.BackupMode + "/" + encodeComponent(database) + "/"
 }
@@ -58,20 +58,38 @@ func (c Config) fixedKey(database string) string {
 	return c.timestampPrefix(database) + "latest" + c.fileType()
 }
 
+func (c Config) generationKey(database, generation string) string {
+	return c.timestampPrefix(database) + generation + c.fileType()
+}
+
 func (c Config) backupKey(database string, now time.Time) string {
-	if c.FilenameMode == "fixed" {
+	if c.FilenameMode == FilenameFixed {
 		return c.fixedKey(database)
 	}
 	var id [16]byte
 	rand.Read(id[:]) // crypto/rand.Read always fills the buffer or terminates the process.
-	return c.timestampPrefix(database) + now.UTC().Format(timestampLayout) + fmt.Sprintf("-%x", id) + c.fileType()
+	generation := now.UTC().Format(timestampLayout) + fmt.Sprintf("-%x", id)
+	return c.generationKey(database, generation)
 }
 
-func (c Config) isTimestampBackup(database, key string) bool {
-	prefix := c.timestampPrefix(database)
-	if !strings.HasPrefix(key, prefix) {
-		return false
+// Retention covers both encrypted and unencrypted generations in this scope.
+func (c Config) generationFromKey(database, key string) (string, bool) {
+	name, ok := strings.CutPrefix(key, c.timestampPrefix(database))
+	if !ok {
+		return "", false
 	}
-	name := strings.TrimSuffix(strings.TrimPrefix(key, prefix), ".gpg")
-	return strings.HasSuffix(name, ".zip") && validGeneration(strings.TrimSuffix(name, ".zip"))
+	generation, ok := strings.CutSuffix(strings.TrimSuffix(name, ".gpg"), ".zip")
+	if !ok || !validGeneration(generation) {
+		return "", false
+	}
+	return generation, true
+}
+
+// Restore considers only objects matching the requested encryption setting.
+func (c Config) matchesRestoreKey(key string) bool {
+	if c.FilenameMode == FilenameFixed && key == c.fixedKey(c.Database) {
+		return true
+	}
+	_, ok := c.generationFromKey(c.Database, key)
+	return ok && strings.HasSuffix(key, c.fileType())
 }
