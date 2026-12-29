@@ -21,15 +21,19 @@ type App struct {
 }
 
 func New(c Config, s storage.Store, out, stderr io.Writer) *App {
-	return &App{Config: c, Store: s, Out: out, Err: stderr, now: time.Now, lockPath: "/tmp/mongodb-backup-s3.lock", newSource: NewSource, targetVersions: targetVersions}
+	return &App{
+		Config: c, Store: s, Out: out, Err: stderr,
+		now: time.Now, lockPath: "/tmp/mongodb-backup-s3.lock",
+		newSource: NewSource, targetVersions: targetVersions,
+	}
 }
 
-func (a *App) withRunner(lock *os.File, action func(commandRunner) error) (err error) {
+func (a *App) withRunner(lock *os.File, action func(commandRunner) error) error {
 	redacted := newSecretWriter(a.Err, a.Config)
 	defer redacted.Flush()
 	var authMechanism string
 	if u, err := mongoURIOptions(a.Config.URI); err == nil {
-		for key, values := range u.Query() {
+		for key, values := range u.query {
 			if strings.EqualFold(key, "authMechanism") && len(values) == 1 {
 				authMechanism = values[0]
 			}

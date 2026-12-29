@@ -118,7 +118,7 @@ func TestMetadataCustomCAReplacesSystemRoots(t *testing.T) {
 	}
 	for _, option := range []string{"tlsInsecure", "sSlInsecure", "tlsAllowInvalidCertificates", "tlsAllowInvalidHostnames", "sslAllowInvalidCertificates", "sslAllowInvalidHostnames"} {
 		c := Config{URI: "mongodb://localhost/?tls=true&" + option + "=true", TLSCA: ca}
-		if err := c.requireConnection(); err == nil {
+		if _, err := c.connectionURI(); err == nil {
 			t.Fatalf("custom CA allowed %s", option)
 		}
 	}

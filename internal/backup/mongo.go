@@ -108,7 +108,7 @@ func metadataOptions(c Config) (*options.ClientOptions, *readpref.ReadPref, erro
 		if err != nil {
 			return nil, nil, err
 		}
-		for key, values := range u.Query() {
+		for key, values := range u.query {
 			switch strings.ToLower(key) {
 			case "tlscafile", "sslcertificateauthorityfile", "sslcafile":
 				if len(values) != 1 || values[0] != c.TLSCA {
@@ -182,7 +182,7 @@ func (s *mongoSource) replicaPrimary(ctx context.Context) (bson.ObjectID, error)
 }
 
 func (s *mongoSource) Inspect(ctx context.Context, mode string) (Snapshot, error) {
-	partial := mode == "partial"
+	partial := mode == ModePartial
 	result, err := s.versions(ctx, partial)
 	if err != nil {
 		return result, err
@@ -191,7 +191,7 @@ func (s *mongoSource) Inspect(ctx context.Context, mode string) (Snapshot, error
 	if err != nil {
 		return result, err
 	}
-	if mode == "full" {
+	if mode == ModeFull {
 		result.ExcludedConfigCollections, err = s.excludedConfigCollections(ctx)
 		if err != nil {
 			return result, err
@@ -252,12 +252,12 @@ func targetVersions(ctx context.Context, c Config) (Snapshot, error) {
 	}
 	s := mongoSource{client: client, pref: pref}
 	defer s.Close(context.Background())
-	if c.BackupMode == "full" {
+	if c.BackupMode == ModeFull {
 		if _, err := s.replicaPrimary(ctx); err != nil {
 			return Snapshot{}, fmt.Errorf("verify full restore target: %w", err)
 		}
 	}
-	if c.BackupMode == "full" && !c.AllowNonemptyFullRestore {
+	if c.BackupMode == ModeFull && !c.AllowNonemptyFullRestore {
 		names, err := s.Databases(ctx, false, "")
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("cannot verify that the restore target is empty: %w", err)

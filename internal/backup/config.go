@@ -9,6 +9,15 @@ import (
 	"github.com/ajctrl/mongodb-backup-s3/internal/storage"
 )
 
+const (
+	ModeFull        = "full"
+	ModePerDatabase = "per-database"
+	ModePartial     = "partial"
+
+	FilenameTimestamp = "timestamp"
+	FilenameFixed     = "fixed"
+)
+
 type Config struct {
 	URI, TLSCA, ReadPreference, ConfigDir                string
 	Database, BackupAll, BackupMode                      string
@@ -36,10 +45,26 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 		prefix = "backup"
 	}
 	c := Config{
-		URI: get("MONGODB_URI"), TLSCA: get("MONGODB_TLS_CA_FILE"), ReadPreference: valueOr("MONGODB_READ_PREFERENCE", "primary"), ConfigDir: get("MONGODB_CONFIG_DIR"),
-		Database: get("MONGODB_DATABASE"), BackupAll: valueOr("MONGODB_BACKUP_ALL", "false"), BackupMode: valueOr("BACKUP_MODE", "full"),
-		Prefix: prefix, Passphrase: get("PASSPHRASE"), KeepDays: get("BACKUP_KEEP_DAYS"), FilenameMode: valueOr("BACKUP_FILENAME_MODE", "timestamp"), Schedule: get("SCHEDULE"),
-		Storage: storage.Config{Bucket: get("S3_BUCKET"), Region: valueOr("S3_REGION", "us-west-1"), Endpoint: get("S3_ENDPOINT"), AccessKeyID: get("S3_ACCESS_KEY_ID"), SecretAccessKey: get("S3_SECRET_ACCESS_KEY"), SessionToken: get("S3_SESSION_TOKEN")},
+		URI:            get("MONGODB_URI"),
+		TLSCA:          get("MONGODB_TLS_CA_FILE"),
+		ReadPreference: valueOr("MONGODB_READ_PREFERENCE", "primary"),
+		ConfigDir:      get("MONGODB_CONFIG_DIR"),
+		Database:       get("MONGODB_DATABASE"),
+		BackupAll:      valueOr("MONGODB_BACKUP_ALL", "false"),
+		BackupMode:     valueOr("BACKUP_MODE", ModeFull),
+		Prefix:         prefix,
+		Passphrase:     get("PASSPHRASE"),
+		KeepDays:       get("BACKUP_KEEP_DAYS"),
+		FilenameMode:   valueOr("BACKUP_FILENAME_MODE", FilenameTimestamp),
+		Schedule:       get("SCHEDULE"),
+		Storage: storage.Config{
+			Bucket:          get("S3_BUCKET"),
+			Region:          valueOr("S3_REGION", "us-west-1"),
+			Endpoint:        get("S3_ENDPOINT"),
+			AccessKeyID:     get("S3_ACCESS_KEY_ID"),
+			SecretAccessKey: get("S3_SECRET_ACCESS_KEY"),
+			SessionToken:    get("S3_SESSION_TOKEN"),
+		},
 	}
 	for _, list := range []struct {
 		name string
@@ -69,13 +94,13 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 			return c, err
 		}
 	}
-	if c.BackupMode != "full" && c.BackupMode != "per-database" && c.BackupMode != "partial" {
+	if c.BackupMode != ModeFull && c.BackupMode != ModePerDatabase && c.BackupMode != ModePartial {
 		return c, fmt.Errorf("BACKUP_MODE must be full, per-database, or partial (restore only)")
 	}
 	if c.BackupAll != "true" && c.BackupAll != "false" {
 		return c, fmt.Errorf("MONGODB_BACKUP_ALL must be true or false")
 	}
-	if c.FilenameMode != "timestamp" && c.FilenameMode != "fixed" {
+	if c.FilenameMode != FilenameTimestamp && c.FilenameMode != FilenameFixed {
 		return c, fmt.Errorf("BACKUP_FILENAME_MODE must be timestamp or fixed")
 	}
 	if value, present := lookup("BACKUP_ALLOW_UNVERSIONED_OVERWRITE"); present {
@@ -92,21 +117,20 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 	default:
 		return c, fmt.Errorf("invalid MONGODB_READ_PREFERENCE")
 	}
-	drop := valueOr("MONGODB_RESTORE_DROP", "false")
-	if drop != "true" && drop != "false" {
-		return c, fmt.Errorf("MONGODB_RESTORE_DROP must be true or false")
+	for _, option := range []struct {
+		key  string
+		dest *bool
+	}{
+		{"MONGODB_RESTORE_DROP", &c.RestoreDrop},
+		{"MONGODB_RESTORE_ALLOW_UNKNOWN_SOURCE_VERSION", &c.AllowUnknownSourceVersion},
+		{"MONGODB_RESTORE_ALLOW_NONEMPTY_TARGET", &c.AllowNonemptyFullRestore},
+	} {
+		value := valueOr(option.key, "false")
+		if value != "true" && value != "false" {
+			return c, fmt.Errorf("%s must be true or false", option.key)
+		}
+		*option.dest = value == "true"
 	}
-	c.RestoreDrop = drop == "true"
-	allowUnknown := valueOr("MONGODB_RESTORE_ALLOW_UNKNOWN_SOURCE_VERSION", "false")
-	if allowUnknown != "true" && allowUnknown != "false" {
-		return c, fmt.Errorf("MONGODB_RESTORE_ALLOW_UNKNOWN_SOURCE_VERSION must be true or false")
-	}
-	c.AllowUnknownSourceVersion = allowUnknown == "true"
-	allowNonempty := valueOr("MONGODB_RESTORE_ALLOW_NONEMPTY_TARGET", "false")
-	if allowNonempty != "true" && allowNonempty != "false" {
-		return c, fmt.Errorf("MONGODB_RESTORE_ALLOW_NONEMPTY_TARGET must be true or false")
-	}
-	c.AllowNonemptyFullRestore = allowNonempty == "true"
 	n, err := strconv.Atoi(valueOr("MONGODB_PARALLEL_COLLECTIONS", "4"))
 	if err != nil || n < 1 || n > 128 {
 		return c, fmt.Errorf("MONGODB_PARALLEL_COLLECTIONS must be between 1 and 128")
@@ -121,39 +145,20 @@ func loadConfig(lookup func(string) (string, bool)) (Config, error) {
 }
 
 func (c Config) validateBackup() (int, error) {
-	if err := c.requireConnection(); err != nil {
+	u, err := c.connectionURI()
+	if err != nil {
 		return 0, err
 	}
-	if c.BackupMode == "full" {
-		if c.Database != "" || len(c.Databases) > 0 || len(c.Exclude) > 0 || c.BackupAll == "true" {
+	if c.BackupMode == ModeFull {
+		if c.hasDatabaseSelectors() {
 			return 0, fmt.Errorf("full backup requires clearing all MongoDB database selectors")
 		}
-	} else if c.BackupMode == "per-database" {
-		if err := c.requireDatabaseAuthSource(); err != nil {
+	} else if c.BackupMode == ModePerDatabase {
+		if err := u.requireDatabaseAuthSource(); err != nil {
 			return 0, err
 		}
-		if c.BackupAll == "true" && (c.Database != "" || len(c.Databases) > 0) {
-			return 0, fmt.Errorf("MONGODB_BACKUP_ALL cannot be combined with explicit databases")
-		}
-		if c.BackupAll != "true" && c.Database == "" && len(c.Databases) == 0 {
-			return 0, fmt.Errorf("set MONGODB_DATABASE, MONGODB_DATABASES or MONGODB_BACKUP_ALL=true")
-		}
-		if len(c.Exclude) > 0 && c.BackupAll != "true" {
-			return 0, fmt.Errorf("MONGODB_DATABASES_EXCLUDE requires MONGODB_BACKUP_ALL=true")
-		}
-		if len(c.Databases) > 0 {
-			if err := validateDatabases(c.Databases); err != nil {
-				return 0, err
-			}
-		} else if c.Database != "" {
-			if err := validateDatabases([]string{c.Database}); err != nil {
-				return 0, err
-			}
-		}
-		for _, name := range c.Exclude {
-			if err := validateDatabaseName(name); err != nil {
-				return 0, err
-			}
+		if err := c.validateDatabaseSelection(); err != nil {
+			return 0, err
 		}
 	} else {
 		return 0, fmt.Errorf("backup requires BACKUP_MODE=full or per-database; partial is selected automatically and can be specified only for recovery")

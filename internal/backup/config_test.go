@@ -99,7 +99,7 @@ func TestURIFileAndExtractWithoutSource(t *testing.T) {
 		t.Fatal("conflicting URI settings accepted")
 	}
 	c = testConfig(t, map[string]string{"S3_BUCKET": "b"})
-	if c.requireConnection() == nil {
+	if _, err := c.connectionURI(); err == nil {
 		t.Fatal("backup without URI accepted")
 	}
 }

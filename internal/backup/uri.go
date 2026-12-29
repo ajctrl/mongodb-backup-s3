@@ -8,23 +8,61 @@ import (
 	"time"
 )
 
-// URI database paths change mongodump's selection, so reject them even in DB mode.
-// Never return a URL parser error: it can contain passwords.
+type mongoURI struct {
+	*url.URL
+	query url.Values
+}
+
+// net/url assumes one host and rejects valid MongoDB seed lists containing
+// several ports. Parse credentials/path/query using a placeholder authority;
+// the MongoDB driver and Database Tools validate the actual seed list.
+func mongoURIOptions(raw string) (*mongoURI, error) {
+	scheme, rest, ok := strings.Cut(raw, "://")
+	if !ok || (scheme != "mongodb" && scheme != "mongodb+srv") || strings.ContainsAny(raw, " \t\r\n\x00#") {
+		return nil, fmt.Errorf("invalid MONGODB_URI")
+	}
+	end := strings.IndexAny(rest, "/?")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority, suffix := rest[:end], rest[end:]
+	userinfo, hosts := "", authority
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		userinfo, hosts = authority[:at+1], authority[at+1:]
+	}
+	for _, host := range strings.Split(hosts, ",") {
+		if host == "" {
+			return nil, fmt.Errorf("invalid MONGODB_URI")
+		}
+	}
+	u, err := url.Parse(scheme + "://" + userinfo + "mongodb.invalid" + suffix)
+	if err != nil {
+		return nil, fmt.Errorf("invalid MONGODB_URI")
+	}
+	// A database path changes mongodump's selection, even in DB mode.
+	if u.Path != "" && u.Path != "/" {
+		return nil, fmt.Errorf("MONGODB_URI must omit the database path; set authSource in its query")
+	}
+	// Never return URL parser errors: they can contain credentials.
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return nil, fmt.Errorf("invalid MONGODB_URI query")
+	}
+	return &mongoURI{URL: u, query: q}, nil
+}
+
 func validateURI(raw string) error {
 	u, err := mongoURIOptions(raw)
 	if err != nil {
-		return fmt.Errorf("invalid MONGODB_URI")
+		return err
 	}
-	if u.Path != "" && u.Path != "/" {
-		return fmt.Errorf("MONGODB_URI must omit the database path; set authSource in its query")
-	}
-	q, err := url.ParseQuery(u.RawQuery)
-	if err != nil {
-		return fmt.Errorf("invalid MONGODB_URI query")
-	}
+	return u.validate()
+}
+
+func (u *mongoURI) validate() error {
 	seenReadConcern := false
 	seenTimeouts := make(map[string]bool, 2)
-	for key, values := range q {
+	for key, values := range u.query {
 		option := strings.ToLower(key)
 		switch option {
 		case "authmechanism":
@@ -61,58 +99,30 @@ func validateURI(raw string) error {
 	return nil
 }
 
-// net/url assumes one host and rejects valid MongoDB seed lists containing
-// several ports. Parse credentials/path/query using a placeholder authority;
-// the MongoDB driver and Database Tools validate the actual seed list.
-func mongoURIOptions(raw string) (*url.URL, error) {
-	scheme, rest, ok := strings.Cut(raw, "://")
-	if !ok || (scheme != "mongodb" && scheme != "mongodb+srv") || strings.ContainsAny(raw, " \t\r\n\x00#") {
-		return nil, fmt.Errorf("invalid MONGODB_URI")
+func (c Config) connectionURI() (*mongoURI, error) {
+	if c.URI == "" {
+		return nil, fmt.Errorf("set MONGODB_URI or MONGODB_URI_FILE")
 	}
-	end := strings.IndexAny(rest, "/?")
-	if end < 0 {
-		end = len(rest)
-	}
-	authority, suffix := rest[:end], rest[end:]
-	userinfo, hosts := "", authority
-	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-		userinfo, hosts = authority[:at+1], authority[at+1:]
-	}
-	for _, host := range strings.Split(hosts, ",") {
-		if host == "" {
-			return nil, fmt.Errorf("invalid MONGODB_URI")
-		}
-	}
-	u, err := url.Parse(scheme + "://" + userinfo + "mongodb.invalid" + suffix)
+	u, err := mongoURIOptions(c.URI)
 	if err != nil {
-		return nil, fmt.Errorf("invalid MONGODB_URI")
+		return nil, err
+	}
+	if err := u.validate(); err != nil {
+		return nil, err
+	}
+	if c.TLSCA != "" {
+		// Resolve TLS exactly as the metadata client does, including SRV defaults.
+		if _, _, err := metadataOptions(c); err != nil {
+			return nil, err
+		}
 	}
 	return u, nil
 }
 
-func (c Config) requireConnection() error {
-	if c.URI == "" {
-		return fmt.Errorf("set MONGODB_URI or MONGODB_URI_FILE")
-	}
-	if err := validateURI(c.URI); err != nil {
-		return err
-	}
-	if c.TLSCA != "" {
-		// Resolve TLS exactly as the metadata client does, including SRV defaults.
-		_, _, err := metadataOptions(c)
-		return err
-	}
-	return nil
-}
-
-func (c Config) requireDatabaseAuthSource() error {
-	u, err := mongoURIOptions(c.URI)
-	if err != nil {
-		return err
-	}
+func (u *mongoURI) requireDatabaseAuthSource() error {
 	authenticated := u.User != nil
 	hasSource := false
-	for key, values := range u.Query() {
+	for key, values := range u.query {
 		if strings.EqualFold(key, "authSource") {
 			if hasSource || len(values) != 1 || values[0] == "" {
 				return fmt.Errorf("database-scoped dumps require a single nonempty authSource")
@@ -130,15 +140,14 @@ func (c Config) requireDatabaseAuthSource() error {
 }
 
 func (c Config) requireRestoreConnection() error {
-	if err := c.requireConnection(); err != nil {
+	u, err := c.connectionURI()
+	if err != nil {
 		return err
 	}
-	// The URI/query are already validated. Avoid a driver parse here: SRV
-	// resolution would start network work before validating restore settings.
-	u, _ := mongoURIOptions(c.URI)
-	q, _ := url.ParseQuery(u.RawQuery)
+	// Avoid a driver parse here: SRV resolution would start network work
+	// before validating restore settings.
 	seen := false
-	for key, values := range q {
+	for key, values := range u.query {
 		if !strings.EqualFold(key, "w") {
 			continue
 		}

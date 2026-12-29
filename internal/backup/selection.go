@@ -11,14 +11,55 @@ import (
 	"unicode/utf8"
 )
 
+func (c Config) hasListOrDiscoverySelectors() bool {
+	return len(c.Databases) > 0 || len(c.Exclude) > 0 || c.BackupAll == "true"
+}
+
+func (c Config) hasDatabaseSelectors() bool {
+	return c.Database != "" || c.hasListOrDiscoverySelectors()
+}
+
+// An explicit list takes precedence over the single database setting.
+func (c Config) explicitDatabases() []string {
+	if len(c.Databases) > 0 {
+		return c.Databases
+	}
+	if c.Database != "" {
+		return []string{c.Database}
+	}
+	return nil
+}
+
+func (c Config) validateDatabaseSelection() error {
+	names := c.explicitDatabases()
+	if c.BackupAll == "true" {
+		if len(names) > 0 {
+			return fmt.Errorf("MONGODB_BACKUP_ALL cannot be combined with explicit databases")
+		}
+		for _, name := range c.Exclude {
+			if err := validateDatabaseName(name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("set MONGODB_DATABASE, MONGODB_DATABASES or MONGODB_BACKUP_ALL=true")
+	}
+	if len(c.Exclude) > 0 {
+		return fmt.Errorf("MONGODB_DATABASES_EXCLUDE requires MONGODB_BACKUP_ALL=true")
+	}
+	return validateDatabases(names)
+}
+
 func (a *App) backupSelection(ctx context.Context, source Source) (string, []string, error) {
 	all, err := source.Databases(ctx, false, "")
-	if a.Config.BackupMode == "full" {
+	if a.Config.BackupMode == ModeFull {
 		if err == nil {
-			return "full", []string{""}, validateFullInventory(all)
+			return ModeFull, []string{""}, validateFullInventory(all)
 		}
 		dbs, err := a.partialDatabases(ctx, source, err)
-		return "partial", dbs, err
+		return ModePartial, dbs, err
 	}
 	if err != nil {
 		return "", nil, err
@@ -45,7 +86,11 @@ func (a *App) partialDatabases(ctx context.Context, source Source, cause error) 
 		return nil, err
 	}
 	fmt.Fprintf(a.Err, "Warning: full inventory unverified (%v). Attempting partial backups of visible application databases without oplog.\n", cause)
-	if err := a.Config.requireDatabaseAuthSource(); err != nil {
+	u, err := mongoURIOptions(a.Config.URI)
+	if err != nil {
+		return nil, errors.Join(cause, err)
+	}
+	if err := u.requireDatabaseAuthSource(); err != nil {
 		return nil, errors.Join(cause, err)
 	}
 	visible, err := source.Databases(ctx, true, "")
@@ -69,10 +114,8 @@ func (c Config) selectDatabases(all []string) ([]string, error) {
 				names = append(names, name)
 			}
 		}
-	} else if len(c.Databases) > 0 {
-		names = c.Databases
 	} else {
-		names = []string{c.Database}
+		names = c.explicitDatabases()
 	}
 	excluded := map[string]bool{}
 	for _, name := range c.Exclude {

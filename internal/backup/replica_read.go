@@ -134,7 +134,7 @@ func (s *mongoSource) readsAppliedWrites(ctx context.Context, uri string) (bool,
 	if err != nil {
 		return false, err
 	}
-	for key, values := range u.Query() {
+	for key, values := range u.query {
 		if strings.EqualFold(key, "readConcernLevel") && len(values) == 1 {
 			return values[0] == "local" || values[0] == "available", nil
 		}
@@ -156,7 +156,7 @@ func directDumpURI(raw, address, set string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	query := u.Query()
+	query := u.query
 	hasTLS := false
 	for key := range query {
 		switch strings.ToLower(key) {
