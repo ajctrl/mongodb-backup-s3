@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -32,7 +33,16 @@ func TestArchiveCopyPreservesCompressedBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(input.Bytes(), output.Bytes()) {
-		t.Fatal("reading the archive prelude changed the compressed stream")
+		t.Fatal("archive validation changed the compressed stream")
+	}
+	// An intact first gzip member must not mask damage in a later member.
+	b := input.Bytes()
+	if err := copyArchive(io.Discard, bytes.NewReader(b[:len(b)-1]), "app"); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated gzip trailer: %v", err)
+	}
+	b[len(b)-8] ^= 1
+	if err := copyArchive(io.Discard, bytes.NewReader(b), "app"); !errors.Is(err, gzip.ErrChecksum) {
+		t.Fatalf("damaged gzip CRC: %v", err)
 	}
 }
 
@@ -85,24 +95,37 @@ func TestRejectDumpWithoutExpectedCollection(t *testing.T) {
 	}
 }
 
-func TestRejectHeaderOnlyBundleBeforeImport(t *testing.T) {
-	for _, name := range []string{dataArchive, authArchive} {
-		t.Run(name, func(t *testing.T) {
-			a, store, _, log := newAppTest(t, "per-database")
-			file := fixtureBundle(t, ModePerDatabase, func(m *Manifest, contents map[string][]byte) {
-				data := testArchive("app", "")
-				contents[name] = data
-				m.Files[name] = FileRecord{Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+func TestRejectDamagedArchiveBeforeImport(t *testing.T) {
+	for _, tc := range []struct{ damage, want string }{
+		{"header-only", "collection"}, {"truncated", "unexpected EOF"}, {"crc", "invalid checksum"},
+	} {
+		for _, name := range []string{dataArchive, authArchive} {
+			t.Run(tc.damage+"/"+name, func(t *testing.T) {
+				a, store, _, log := newAppTest(t, "per-database")
+				file := fixtureBundle(t, ModePerDatabase, func(m *Manifest, contents map[string][]byte) {
+					data := contents[name]
+					switch tc.damage {
+					case "header-only":
+						data = testArchive("app", "")
+					case "truncated":
+						data = data[:len(data)-1]
+					case "crc":
+						data[len(data)-8] ^= 1
+					}
+					// Keep the outer ZIP and manifest valid, as at capture time.
+					contents[name] = data
+					m.Files[name] = FileRecord{Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+				})
+				key := a.Config.backupKey("app", a.now())
+				contents, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.objects[key], store.modified[key] = contents, a.now()
+				if err := a.Restore(t.Context(), nil); err == nil || !strings.Contains(err.Error(), tc.want) || readAppCommandLog(t, log) != "" {
+					t.Fatalf("expected rejection before import: %v", err)
+				}
 			})
-			key := a.Config.backupKey("app", a.now())
-			contents, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			store.objects[key], store.modified[key] = contents, a.now()
-			if err := a.Restore(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "collection") || readAppCommandLog(t, log) != "" {
-				t.Fatalf("header-only bundle reached restore: %v", err)
-			}
-		})
+		}
 	}
 }

@@ -106,7 +106,7 @@ func TestBackupFallbackIsScopedToOneRun(t *testing.T) {
 
 func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
-		for _, failure := range []string{"data", "auth", "empty-data", "empty-auth", "metadata", "clock", "config", "config-filename", "upload"} {
+		for _, failure := range []string{"data", "auth", "empty-data", "empty-auth", "truncated-data", "metadata", "clock", "config", "config-filename", "upload"} {
 			t.Run(fmt.Sprintf("%s/encrypted=%t", failure, encrypted), func(t *testing.T) {
 				a, store, source, _ := newAppTest(t, "per-database")
 				if encrypted {
@@ -114,7 +114,7 @@ func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 				}
 				a.Config.KeepDays = "7"
 				oldKey := "unit/per-database/app/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef" + a.Config.fileType()
-				if strings.HasPrefix(failure, "empty-") {
+				if strings.HasPrefix(failure, "empty-") || failure == "truncated-data" {
 					a.Config.FilenameMode = "fixed"
 					a.Config.AllowUnversionedOverwrite = true
 					oldKey = a.Config.fixedKey("app")
@@ -122,7 +122,7 @@ func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 				store.objects[oldKey] = []byte("previous successful backup")
 				store.modified[oldKey] = a.now().Add(-30 * 24 * time.Hour)
 				switch failure {
-				case "data", "auth", "empty-data", "empty-auth":
+				case "data", "auth", "empty-data", "empty-auth", "truncated-data":
 					t.Setenv("TEST_DUMP_FAILURE", failure)
 				case "metadata":
 					source.failAfter = 2 // Data and authentication have already streamed.

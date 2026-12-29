@@ -356,7 +356,8 @@ Backups stream through archive → ZIP → optional GPG encryption → S3. If GP
 For every MongoDB archive, backup and recovery check the Database Tools archive signature, format version (0.1) and first collection metadata record.
 Database-scoped dumps must identify the selected database in that record, and the authentication archive must identify `admin`.
 A header with no collection metadata is rejected even when the tool reports success. Empty collections and views have metadata and remain valid.
-This check reads only the beginning of the compressed stream. It does not verify that every expected collection was dumped.
+Backup, restore and configuration extraction decompress every archive through the end of the gzip stream to check for truncation, CRC errors and size mismatches.
+This adds CPU work while preserving the original compressed bytes and streaming upload. It does not verify that every expected collection was dumped.
 ZIP64 supports entries larger than 4 GiB without storing the entire dump in memory or on temporary disk.
 Even for a 50 GB database, each run reads all selected data to produce a logical backup.
 Duration depends on compression CPU usage, network speed, and database read load.

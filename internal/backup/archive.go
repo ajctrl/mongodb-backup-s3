@@ -42,8 +42,10 @@ func readArchiveDocument(r io.Reader) (bson.Raw, error) {
 	return doc, nil
 }
 
-func checkArchivePrelude(src io.Reader, db string) error {
-	z, err := gzip.NewReader(src)
+// Stream the original compressed bytes to dst while validating the archive.
+// gzip.Reader verifies each member's CRC and size only when read to EOF.
+func copyArchive(dst io.Writer, src io.Reader, db string) error {
+	z, err := gzip.NewReader(io.TeeReader(src, dst))
 	if err == io.EOF {
 		return errors.New("empty MongoDB archive")
 	}
@@ -51,6 +53,16 @@ func checkArchivePrelude(src io.Reader, db string) error {
 		return fmt.Errorf("open compressed MongoDB archive: %w", err)
 	}
 	defer z.Close()
+	if err := checkArchivePrelude(z, db); err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, z); err != nil {
+		return fmt.Errorf("verify compressed MongoDB archive: %w", err)
+	}
+	return nil
+}
+
+func checkArchivePrelude(z io.Reader, db string) error {
 	var magic uint32
 	if err := binary.Read(z, binary.LittleEndian, &magic); err != nil {
 		return err
@@ -75,14 +87,4 @@ func checkArchivePrelude(src io.Reader, db string) error {
 		return errors.New("invalid or unexpected MongoDB archive collection")
 	}
 	return nil
-}
-
-// Tee compressed bytes, including any gzip read-ahead, into the destination.
-// Only the prelude needs decompression. Stream the remaining bytes unchanged.
-func copyArchive(dst io.Writer, src io.Reader, db string) error {
-	if err := checkArchivePrelude(io.TeeReader(src, dst), db); err != nil {
-		return err
-	}
-	_, err := io.Copy(dst, src)
-	return err
 }

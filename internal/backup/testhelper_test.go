@@ -127,7 +127,11 @@ func (s *appTestStore) DeleteBatch(_ context.Context, keys []string) error {
 // prelude for the actual --db argument, including non-ASCII database names.
 func TestMain(m *testing.M) {
 	if len(os.Args) == 4 && os.Args[1] == "emit-test-archive" {
-		if _, err := os.Stdout.Write(testArchive(os.Args[2], os.Args[3])); err != nil {
+		data := testArchive(os.Args[2], os.Args[3])
+		if os.Getenv("TEST_DUMP_FAILURE") == "truncated-data" && os.Args[2] != "admin" {
+			data = data[:len(data)-8] // Exit successfully without the gzip trailer.
+		}
+		if _, err := os.Stdout.Write(data); err != nil {
 			os.Exit(1)
 		}
 		return
