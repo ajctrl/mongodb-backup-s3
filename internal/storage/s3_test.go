@@ -183,7 +183,7 @@ func TestS3ListAllPages(t *testing.T) {
 			if q.Get("continuation-token") != "" {
 				t.Error("unexpected first-page token")
 			}
-			body.WriteString("<IsTruncated>true</IsTruncated><NextContinuationToken>next+page/=</NextContinuationToken>")
+			body.WriteString("<KeyCount>1000</KeyCount><IsTruncated>true</IsTruncated><NextContinuationToken>next+page/=</NextContinuationToken>")
 			for i := 0; i < 1000; i++ {
 				fmt.Fprintf(&body, "<Contents><Key>backup-%04d</Key><LastModified>2026-09-12T11:20:30.123Z</LastModified></Contents>", i)
 			}
@@ -206,6 +206,24 @@ func TestS3ListAllPages(t *testing.T) {
 	want, _ := time.Parse(time.RFC3339Nano, "2026-09-12T11:20:30.123Z")
 	if !objects[0].LastModified.Equal(want) {
 		t.Errorf("modification time = %v", objects[0].LastModified)
+	}
+}
+
+func TestS3RejectsWrongKeyCountBeforeVisitingPage(t *testing.T) {
+	for _, count := range []int{-1, 0, 2} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			s := testS3(t, func(w http.ResponseWriter, r *http.Request) {
+				writeXML(w, fmt.Sprintf("<ListBucketResult><KeyCount>%d</KeyCount><Contents><Key>backup/old.zip</Key><LastModified>2026-09-12T11:20:30Z</LastModified></Contents></ListBucketResult>", count))
+			})
+			visited := false
+			err := s.Walk(t.Context(), "backup/", func(Object) error {
+				visited = true
+				return nil
+			})
+			if err == nil || !strings.Contains(err.Error(), "KeyCount") || visited {
+				t.Fatalf("invalid page: visited=%v err=%v", visited, err)
+			}
+		})
 	}
 }
 

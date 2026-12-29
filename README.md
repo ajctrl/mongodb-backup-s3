@@ -340,6 +340,7 @@ Fixed-name objects and their version-ID selection retain the same naming format.
 Set `BACKUP_ALLOW_UNVERSIONED_OVERWRITE=true` to write a fixed key: `full/latest.zip[.gpg]`, `per-database/<DB>/latest.zip[.gpg]`, or `partial/<DB>/latest.zip[.gpg]`. In this mode, the application checks bucket versioning once and warns if it is disabled or unavailable. Overwriting can permanently replace the previous backup if versioning is suspended or disabled at upload time.
 
 After a successful backup, `BACKUP_KEEP_DAYS` deletes expired timestamped backups in the target directory.
+Latest-backup selection and retention both stop if an S3 listing page reports a `KeyCount` that differs from the number of objects on that page. Services that omit `KeyCount` remain supported.
 Expiration compares S3 last-modified times against the newly uploaded object's S3 timestamp, rather than the host clock.
 The newly uploaded generation and the newest timestamp generation (including ties) are always retained,
 even if their retention period has elapsed. This also preserves the newest timestamp generation when switching to fixed filenames.

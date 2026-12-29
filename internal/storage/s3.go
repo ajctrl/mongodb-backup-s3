@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -162,6 +161,10 @@ func (s *S3) Walk(ctx context.Context, prefix string, visit func(Object) error) 
 		}
 		if page.EncodingType != "" && page.EncodingType != types.EncodingTypeUrl {
 			return fmt.Errorf("S3 list response contains an unsupported key encoding")
+		}
+		// We request no delimiter, so every key must appear in Contents.
+		if page.KeyCount != nil && int(*page.KeyCount) != len(page.Contents) {
+			return fmt.Errorf("S3 list response KeyCount %d differs from object count %d", *page.KeyCount, len(page.Contents))
 		}
 		// Some stores omit IsTruncated on the last page. A next token
 		// without an explicit true would silently stop the SDK paginator.
