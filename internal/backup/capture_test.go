@@ -24,7 +24,7 @@ func TestCaptureConfigNestedFiles(t *testing.T) {
 		}
 	}
 	got := map[string]string{}
-	err := captureForTest(context.Background(), dir, func(name string, r io.Reader) error {
+	err := captureForTest(context.Background(), dir+"/./", func(name string, r io.Reader) error {
 		data, err := io.ReadAll(r)
 		got[name] = string(data)
 		return err
@@ -159,21 +159,23 @@ func TestCaptureConfigDetectsRootReplacement(t *testing.T) {
 }
 
 func TestCaptureConfigRejectsSymlinks(t *testing.T) {
-	for _, rootLink := range []bool{false, true} {
-		t.Run(map[bool]string{false: "nested", true: "root"}[rootLink], func(t *testing.T) {
-			dir := t.TempDir()
-			outside := t.TempDir()
-			if err := os.WriteFile(filepath.Join(outside, "secret"), []byte("secret"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			link := filepath.Join(dir, "link")
-			if err := os.Symlink(outside, link); err != nil {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
-			if rootLink {
-				dir = link
-			}
-			err := captureForTest(context.Background(), dir, func(string, io.Reader) error {
+	dir, outside := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "keys"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "keys", "secret"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for name, path := range map[string]string{
+		"nested": dir, "root": link, "trailing slash": link + "/",
+		"trailing dot": link + "/.", "parent": link + "/keys",
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := captureForTest(t.Context(), path, func(string, io.Reader) error {
 				t.Fatal("symlink content must not be captured")
 				return nil
 			})

@@ -11,7 +11,38 @@ import (
 	"os"
 	"reflect"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
+
+// Lstat follows a link in "link/" or "link/.". Resolve each component
+// relative to the preceding directory without following links, including
+// before any ".." component that lexical path cleaning would discard.
+func configDirectoryInfo(dir string) (fs.FileInfo, error) {
+	const flags = unix.O_PATH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	start := "."
+	if strings.HasPrefix(dir, "/") {
+		start = "/"
+	}
+	fd, err := unix.Open(start, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		next, err := unix.Openat(fd, part, flags, 0)
+		unix.Close(fd)
+		if err != nil {
+			return nil, fmt.Errorf("expected a directory without symlinks at %q: %w", part, err)
+		}
+		fd = next
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	defer f.Close()
+	return f.Stat()
+}
 
 // captureConfig adds regular files to a generation bundle. add must consume the
 // entire reader and return its hexadecimal SHA-256 digest. Source permissions are deliberately not used
@@ -23,12 +54,9 @@ func captureConfig(ctx context.Context, dir string, add func(name string, r io.R
 	if dir == "" {
 		return nil
 	}
-	info, err := os.Lstat(dir)
+	info, err := configDirectoryInfo(dir)
 	if err != nil {
 		return fmt.Errorf("cannot inspect MONGODB_CONFIG_DIR: %w", err)
-	}
-	if !info.IsDir() || configLink(info) {
-		return errors.New("MONGODB_CONFIG_DIR must be a directory, not a symlink or reparse point")
 	}
 	// Root confines all file opens even if a path is replaced during traversal.
 	root, err := os.OpenRoot(dir)
@@ -129,8 +157,8 @@ func captureConfig(ctx context.Context, dir string, add func(name string, r io.R
 	}
 	// OpenRoot stays attached to the original directory after a rename. Check
 	// the configured path too, so a replacement cannot hide behind that handle.
-	currentRoot, err := os.Lstat(dir)
-	if err != nil || !os.SameFile(openedRoot, currentRoot) || configLink(currentRoot) {
+	currentRoot, err := configDirectoryInfo(dir)
+	if err != nil || !os.SameFile(openedRoot, currentRoot) {
 		return errors.New("MONGODB_CONFIG_DIR changed during backup")
 	}
 	return ctx.Err()

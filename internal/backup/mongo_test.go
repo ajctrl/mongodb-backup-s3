@@ -190,6 +190,18 @@ func TestMetadataCustomCAReplacesSystemRoots(t *testing.T) {
 	}
 }
 
+func TestDirectDumpURIWithoutTrailingSlash(t *testing.T) {
+	for _, raw := range []string{"mongodb://host:27017", "mongodb+srv://example.invalid"} {
+		pinned, err := directDumpURI(raw, "member:27017", "rs0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := options.Client().ApplyURI(pinned).Validate(); err != nil {
+			t.Fatalf("invalid direct URI for %s: %v", raw, err)
+		}
+	}
+}
+
 func TestDirectDumpURIPreservesConnectionOptions(t *testing.T) {
 	for _, raw := range []string{
 		"mongodb+srv://reader:p%40ss@example.invalid/?authSource=admin&srvMaxHosts=1&authMechanism=SCRAM-SHA-256",

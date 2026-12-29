@@ -133,6 +133,8 @@ for arg in "$@"; do
   if [ "$arg" = --version ]; then printf 'mongodump version: 100.18.0\n'; exit 0; fi
   if [ "$arg" = --db=admin ]; then auth=yes; fi
 done
+if [ "$TEST_DUMP_FAILURE" = empty-data ] && [ "$auth" = no ]; then exit 0; fi
+if [ "$TEST_DUMP_FAILURE" = empty-auth ] && [ "$auth" = yes ]; then exit 0; fi
 printf 'archive bytes for %s' "$auth"
 if [ "${TEST_DUMP_FAILURE:-}" = data ] && [ "$auth" = no ]; then exec 1>&-; exit 17; fi
 if [ "${TEST_DUMP_FAILURE:-}" = auth ] && [ "$auth" = yes ]; then exec 1>&-; exit 18; fi
@@ -588,7 +590,7 @@ func TestRestoreDropReconnectsAfterAuth(t *testing.T) {
 
 func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
-		for _, failure := range []string{"data", "auth", "metadata", "clock", "config", "config-filename", "upload"} {
+		for _, failure := range []string{"data", "auth", "empty-data", "empty-auth", "metadata", "clock", "config", "config-filename", "upload"} {
 			t.Run(fmt.Sprintf("%s/encrypted=%t", failure, encrypted), func(t *testing.T) {
 				a, store, source, _ := newAppTest(t, "per-database")
 				if encrypted {
@@ -596,10 +598,15 @@ func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 				}
 				a.Config.KeepDays = "7"
 				oldKey := "unit/per-database/app/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef" + a.Config.fileType()
+				if strings.HasPrefix(failure, "empty-") {
+					a.Config.FilenameMode = "fixed"
+					a.Config.AllowUnversionedOverwrite = true
+					oldKey = a.Config.fixedKey("app")
+				}
 				store.objects[oldKey] = []byte("previous successful backup")
 				store.modified[oldKey] = a.now().Add(-30 * 24 * time.Hour)
 				switch failure {
-				case "data", "auth":
+				case "data", "auth", "empty-data", "empty-auth":
 					t.Setenv("TEST_DUMP_FAILURE", failure)
 				case "metadata":
 					source.failAfter = 2 // Data and authentication have already streamed.
@@ -626,6 +633,8 @@ func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 				defer cancel()
 				if err := a.Backup(ctx); err == nil {
 					t.Fatal("backup unexpectedly succeeded")
+				} else if strings.HasPrefix(failure, "empty-") && !strings.Contains(err.Error(), "empty MongoDB archive") {
+					t.Fatalf("unexpected empty archive error: %v", err)
 				} else if failure == "config-filename" && !strings.Contains(err.Error(), "unsupported backup member name") {
 					t.Fatalf("unexpected filename error: %v", err)
 				} else if failure == "clock" && !strings.Contains(err.Error(), "system clock moved backwards") {

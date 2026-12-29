@@ -60,6 +60,13 @@ func fixtureBundle(t *testing.T, mode string, modify func(*Manifest, map[string]
 	return file
 }
 func TestBundleChecksInventoryHashesScopeBeforeUse(t *testing.T) {
+	emptyArchive := func(name string) func(*Manifest, map[string][]byte) {
+		return func(m *Manifest, contents map[string][]byte) {
+			contents[name] = nil
+			h := sha256.Sum256(nil)
+			m.Files[name] = FileRecord{Size: 0, SHA256: hex.EncodeToString(h[:])}
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		modify func(*Manifest, map[string][]byte)
@@ -67,6 +74,8 @@ func TestBundleChecksInventoryHashesScopeBeforeUse(t *testing.T) {
 		{"corruption", func(m *Manifest, c map[string][]byte) { c["data.archive.gz"] = []byte("bad data!") }},
 		{"missing config", func(m *Manifest, c map[string][]byte) { delete(c, "config/node1/mongod.conf") }},
 		{"missing auth", func(m *Manifest, c map[string][]byte) { delete(c, "auth.archive.gz") }},
+		{"empty data", emptyArchive("data.archive.gz")},
+		{"empty auth", emptyArchive("auth.archive.gz")},
 		{"wrong mode", func(m *Manifest, c map[string][]byte) { m.Mode = "full" }},
 		{"wrong db", func(m *Manifest, c map[string][]byte) { m.Database = "other" }},
 		{"oplog mismatch", func(m *Manifest, c map[string][]byte) { m.Oplog = true }},

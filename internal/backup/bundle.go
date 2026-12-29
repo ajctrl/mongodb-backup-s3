@@ -181,6 +181,13 @@ func checkDatabase(ctx context.Context, source Source, db string, authorizedOnly
 }
 
 func (m Manifest) validateMetadata() error {
+	// Even a dump of an empty collection has a nonempty archive header.
+	// Check both when publishing and when reading an existing bundle.
+	for _, name := range []string{"data.archive.gz", "auth.archive.gz"} {
+		if file, ok := m.Files[name]; ok && file.Size == 0 {
+			return fmt.Errorf("empty MongoDB archive %q", name)
+		}
+	}
 	_, hasMetadata := m.Files["replica-set.json"]
 	if !hasMetadata && m.Mode != "partial" {
 		return fmt.Errorf("missing replica metadata")

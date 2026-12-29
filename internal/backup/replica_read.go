@@ -136,6 +136,10 @@ func directDumpURI(raw, address, set string) (string, error) {
 	}
 	query.Set("directConnection", "true")
 	query.Set("replicaSet", set)
+	// Adding a query to a bare seed URI requires a path separator.
+	if u.Path == "" {
+		u.Path = "/"
+	}
 	u.Scheme, u.Host, u.RawQuery = "mongodb", address, query.Encode()
 	return u.String(), nil
 }

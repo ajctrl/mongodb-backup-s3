@@ -282,7 +282,7 @@ docker run --rm --env-file .env \
 ```
 
 For members on multiple hosts, collect their configuration files from each host beforehand.
-The configuration directory is collected recursively; symbolic links and special files are rejected.
+The configuration directory is collected recursively. Every component of `MONGODB_CONFIG_DIR` must be a real directory. Symbolic links and special files inside it are also rejected.
 Relative configuration paths must be valid UTF-8. A filename containing invalid byte sequences causes the backup to fail.
 Avoid changing configuration during collection. Leaving `MONGODB_CONFIG_DIR` empty skips local file collection.
 After collection, the tool rechecks the file list, content hashes, and original directory identity, failing the backup if changes are detected.
