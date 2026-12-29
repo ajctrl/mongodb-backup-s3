@@ -344,6 +344,11 @@ Latest-backup selection and retention both stop if an S3 listing page reports a 
 Expiration compares S3 last-modified times against the newly uploaded object's S3 timestamp, rather than the host clock.
 The newly uploaded generation and the newest timestamp generation (including ties) are always retained,
 even if their retention period has elapsed. This also preserves the newest timestamp generation when switching to fixed filenames.
+
+Retention treats `.zip` and `.zip.gpg` files in the same directory as one set of timestamped backups.
+After you enable or disable encryption, a successful timestamped backup can delete the last backup in the previous format if it has expired.
+To test a restore in the new format before that happens, leave `BACKUP_KEEP_DAYS` empty during the switch and set it again after verification.
+
 Before any deletion, the uploaded object must be present in the listing with a valid timestamp, and all managed
 objects must have timestamps. The uploaded object's S3 timestamp must fall within the local backup start/end interval,
 with a five-minute tolerance on either side; this accommodates multipart uploads timestamped at initiation.

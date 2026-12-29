@@ -108,6 +108,42 @@ func TestRetentionUsesS3TimeAndPreservesNewest(t *testing.T) {
 	}
 }
 
+func TestRetentionAcrossEncryptionChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, oldSuffix, newSuffix, passphrase string
+	}{
+		{"enable", ".zip", ".zip.gpg", "unit gpg passphrase"},
+		{"disable", ".zip.gpg", ".zip", ""},
+	} {
+		for _, ageDays := range []int{6, 7, 8} {
+			t.Run(fmt.Sprintf("%s/age-%dd", tc.name, ageDays), func(t *testing.T) {
+				a, store, _, _ := newAppTest(t, "full")
+				a.Config.KeepDays = "7"
+				a.Config.Passphrase = tc.passphrase
+				// Seed just one old-format generation to catch per-format newest protection.
+				modified := a.now().AddDate(0, 0, -ageDays)
+				old := "unit/full/" + modified.Format(timestampLayout) + "-0123456789abcdef0123456789abcdef" + tc.oldSuffix
+				store.objects[old] = []byte("previous")
+				store.modified[old] = modified
+
+				if err := a.Backup(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if key := store.lastUploadedKey; !strings.HasSuffix(key, tc.newSuffix) || len(store.objects[key]) == 0 {
+					t.Fatalf("missing new %s backup: %q", tc.newSuffix, key)
+				}
+				if ageDays > 7 {
+					if !slices.Equal(store.deleted, []string{old}) {
+						t.Fatalf("expected only %q to expire, deleted %v", old, store.deleted)
+					}
+				} else if len(store.deleted) != 0 || string(store.objects[old]) != "previous" {
+					t.Fatalf("lost unexpired backup: deleted %v", store.deleted)
+				}
+			})
+		}
+	}
+}
+
 func TestRetentionValidatesAllMetadataBeforeDeletion(t *testing.T) {
 	for _, failure := range []string{"published missing", "published time missing", "old time missing", "clock rollback"} {
 		t.Run(failure, func(t *testing.T) {
