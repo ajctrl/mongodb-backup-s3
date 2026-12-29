@@ -176,3 +176,27 @@ func TestElectionDuringFullBackupKeepsFixedGeneration(t *testing.T) {
 		t.Fatalf("election during full backup: %v", err)
 	}
 }
+
+func TestPartialBackupRechecksVisibilityBeforeDump(t *testing.T) {
+	a, store, source, log := newAppTest(t, "full")
+	calls := 0
+	a.newSource = func(context.Context, Config) (Source, error) {
+		return inventorySource{source, func(authorized bool) ([]string, error) {
+			if !authorized {
+				return nil, errUnauthorized
+			}
+			calls++
+			if calls == 1 {
+				return []string{"app"}, nil
+			}
+			return nil, nil
+		}}, nil
+	}
+	err := a.Backup(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "no longer visible") || calls != 2 {
+		t.Fatalf("expected a failed visibility check, got %v after %d listings", err, calls)
+	}
+	if strings.Contains(readAppCommandLog(t, log), "--db=app") || len(store.objects) != 0 {
+		t.Fatal("dump started after the database disappeared")
+	}
+}

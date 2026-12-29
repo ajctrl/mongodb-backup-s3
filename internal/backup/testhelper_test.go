@@ -3,7 +3,9 @@ package backup
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ajctrl/mongodb-backup-s3/internal/storage"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 type appTestSource struct {
@@ -120,10 +123,47 @@ func (s *appTestStore) DeleteBatch(_ context.Context, keys []string) error {
 	return nil
 }
 
+// The fake mongodump invokes this test binary to generate a gzip archive
+// prelude for the actual --db argument, including non-ASCII database names.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "emit-test-archive" {
+		if _, err := os.Stdout.Write(testArchive(os.Args[2], os.Args[3])); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func testArchive(database, collection string) []byte {
+	var buf bytes.Buffer
+	z := gzip.NewWriter(&buf)
+	write := func(doc bson.D) {
+		data, err := bson.Marshal(doc)
+		if err != nil {
+			panic(err)
+		}
+		z.Write(data)
+	}
+	z.Write([]byte{0x6d, 0xe2, 0x99, 0x81})
+	write(bson.D{{Key: "version", Value: "0.1"}})
+	if collection != "" {
+		write(bson.D{{Key: "db", Value: database}, {Key: "collection", Value: collection}})
+	}
+	binary.Write(z, binary.LittleEndian, int32(-1))
+	z.Close()
+	return buf.Bytes()
+}
+
 // Fake command processes exercise the actual process runner, pipes, bundle
 // producer, download staging and restore sequencing without needing MongoDB.
 func newAppTest(t *testing.T, mode string) (*App, *appTestStore, *appTestSource, string) {
 	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_EXECUTABLE", exe)
 	dir := t.TempDir()
 	log := filepath.Join(dir, "commands")
 	for name, script := range map[string]string{
@@ -132,13 +172,19 @@ set -eu
 printf 'mongodump\n' >> "$TEST_COMMAND_LOG"
 printf '%s\n' "$@" >> "$TEST_COMMAND_LOG"
 auth=no
+db=app
+collection=probe
 for arg in "$@"; do
   if [ "$arg" = --version ]; then printf 'mongodump version: 100.18.0\n'; exit 0; fi
+  case "$arg" in --db=*) db=${arg#--db=} ;; esac
   if [ "$arg" = --db=admin ]; then auth=yes; fi
 done
 if [ "$TEST_DUMP_FAILURE" = empty-data ] && [ "$auth" = no ]; then exit 0; fi
 if [ "$TEST_DUMP_FAILURE" = empty-auth ] && [ "$auth" = yes ]; then exit 0; fi
-printf 'archive bytes for %s' "$auth"
+if [ "$TEST_DUMP_FAILURE" = header-data ] && [ "$auth" = no ]; then collection=; fi
+if [ "$TEST_DUMP_FAILURE" = header-auth ] && [ "$auth" = yes ]; then collection=; fi
+if [ "$TEST_DUMP_FAILURE" = wrong-db ] && [ "$auth" = no ]; then db=other; fi
+GORACE=atexit_sleep_ms=0 "$TEST_EXECUTABLE" emit-test-archive "$db" "$collection"
 if [ "${TEST_DUMP_FAILURE:-}" = data ] && [ "$auth" = no ]; then exec 1>&-; exit 17; fi
 if [ "${TEST_DUMP_FAILURE:-}" = auth ] && [ "$auth" = yes ]; then exec 1>&-; exit 18; fi
 `,

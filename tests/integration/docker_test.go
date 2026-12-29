@@ -441,6 +441,26 @@ func TestBackupRestore(t *testing.T) {
 		}
 	})
 
+	t.Run("empty_collection_and_view_only_database", func(t *testing.T) {
+		for _, tc := range []struct{ db, name, kind string }{
+			{"emptydb", "empty", "collection"}, {"views", "emptyview", "view"},
+		} {
+			command := bson.D{{Key: "create", Value: tc.name}}
+			if tc.kind == "view" {
+				command = append(command, bson.E{Key: "viewOn", Value: "empty"}, bson.E{Key: "pipeline", Value: bson.A{}})
+			}
+			f.command(t, source.Database(tc.db), command)
+			env := map[string]string{"S3_PREFIX": "empty", "BACKUP_MODE": "per-database", "MONGODB_DATABASE": tc.db}
+			f.run(t, env, "backup")
+			env["MONGODB_URI"] = f.targetURI
+			f.run(t, env, "restore")
+			names, err := target.Database(tc.db).ListCollectionNames(ctx, bson.M{"type": tc.kind})
+			if err != nil || !slices.Contains(names, tc.name) {
+				t.Fatalf("restoring %s %q: names=%q, err=%v", tc.kind, tc.name, names, err)
+			}
+		}
+	})
+
 	t.Run("failed_config_does_not_replace_successful_backup", func(t *testing.T) {
 		env := map[string]string{
 			"S3_PREFIX": "failed-config", "BACKUP_MODE": "per-database", "MONGODB_DATABASE": "app",

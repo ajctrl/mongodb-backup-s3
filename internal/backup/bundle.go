@@ -102,18 +102,18 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, d *databaseDump) e
 	}); err != nil {
 		return err
 	}
-	if m.Mode == ModePerDatabase {
-		if err := checkDatabase(ctx, d.source, d.name, false); err != nil {
+	if m.Mode == ModePerDatabase || m.Mode == ModePartial {
+		if err := checkDatabase(ctx, d.source, d.name, m.Mode == ModePartial); err != nil {
 			return err
 		}
 	}
-	if err := add(dataArchive, func(w io.Writer) error { return d.runner.run(ctx, w, "mongodump", a.dumpArgs(d, false)...) }); err != nil {
+	if err := add(dataArchive, func(w io.Writer) error { return d.runner.dump(ctx, w, d.name, a.dumpArgs(d, false)...) }); err != nil {
 		return err
 	}
 	if a.Config.BackupMode == ModePerDatabase {
 		// MongoDB users can be defined on admin while granting access to app DBs.
 		// Preserve the complete admin authentication catalog, restored explicitly.
-		if err := add(authArchive, func(w io.Writer) error { return d.runner.run(ctx, w, "mongodump", a.dumpArgs(d, true)...) }); err != nil {
+		if err := add(authArchive, func(w io.Writer) error { return d.runner.dump(ctx, w, "admin", a.dumpArgs(d, true)...) }); err != nil {
 			return err
 		}
 	}
@@ -280,12 +280,22 @@ func validateBundle(ctx context.Context, z *zip.Reader, c Config) (Manifest, err
 			return m, err
 		}
 		h := sha256.New()
-		n, err := io.Copy(h, contextReader{ctx: ctx, r: r})
+		var n byteCount
+		dst := io.MultiWriter(h, &n)
+		src := contextReader{ctx: ctx, r: r}
+		switch name {
+		case dataArchive:
+			err = copyArchive(dst, src, m.Database)
+		case authArchive:
+			err = copyArchive(dst, src, "admin")
+		default:
+			_, err = io.Copy(dst, src)
+		}
 		err = errors.Join(err, r.Close())
 		if err != nil {
 			return m, fmt.Errorf("verify backup member %q: %w", name, err)
 		}
-		if n != record.Size || hex.EncodeToString(h.Sum(nil)) != record.SHA256 {
+		if int64(n) != record.Size || hex.EncodeToString(h.Sum(nil)) != record.SHA256 {
 			return m, fmt.Errorf("backup checksum mismatch for %q", name)
 		}
 	}

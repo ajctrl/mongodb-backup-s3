@@ -200,3 +200,25 @@ func produceEncrypted(ctx context.Context, out io.Writer, r commandRunner, encry
 	}
 	return nil
 }
+
+// Read stdout directly so validation can stop a bad dump without buffering
+// the archive or leaving a producer blocked on a full pipe.
+func (r commandRunner) dump(ctx context.Context, dst io.Writer, db string, args ...string) error {
+	cmd, closeFiles, err := r.command(ctx, "mongodump", args...)
+	if err != nil {
+		return err
+	}
+	defer closeFiles()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return commandError(ctx, "mongodump", err)
+	}
+	err = copyArchive(dst, stdout, db)
+	if err != nil {
+		_ = cmd.Cancel()
+	}
+	return errors.Join(err, commandError(ctx, "mongodump", cmd.Wait()))
+}

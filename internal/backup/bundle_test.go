@@ -16,11 +16,11 @@ import (
 
 func fixtureBundle(t *testing.T, mode string, modify func(*Manifest, map[string][]byte)) string {
 	t.Helper()
-	contents := map[string][]byte{"data.archive.gz": []byte("fake dump"), "replica-set.json": []byte(`{"_id":"rs0"}`), "config/node1/mongod.conf": []byte("replication:\n  replSetName: rs0\n")}
+	contents := map[string][]byte{"data.archive.gz": testArchive("app", "probe"), "replica-set.json": []byte(`{"_id":"rs0"}`), "config/node1/mongod.conf": []byte("replication:\n  replSetName: rs0\n")}
 	m := Manifest{FormatVersion: 1, Mode: mode, Oplog: mode == "full", StartedAt: time.Now().Add(-time.Minute), CompletedAt: time.Now(), ServerVersion: "8.0.0", FCV: "8.0", ToolsVersion: "mongodump version: 100.18.0", ConfigIncluded: true, Files: map[string]FileRecord{}}
 	if mode == "per-database" {
 		m.Database = "app"
-		contents["auth.archive.gz"] = []byte("auth dump")
+		contents["auth.archive.gz"] = testArchive("admin", "probe")
 	}
 	for name, b := range contents {
 		h := sha256.Sum256(b)

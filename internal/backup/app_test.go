@@ -54,7 +54,7 @@ func TestBackupAndRestoreToolModes(t *testing.T) {
 				t.Fatal("restore unexpectedly enabled destructive drop by default")
 			}
 			input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
-			if err != nil || string(input) != "archive bytes for no" {
+			if err != nil || string(input) != string(testArchive("app", "probe")) {
 				t.Fatalf("data restore received the wrong archive on stdin: %q error=%v", input, err)
 			}
 			if mode == "full" {

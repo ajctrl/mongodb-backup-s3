@@ -214,7 +214,7 @@ Each database bundle includes authentication information in a separate `auth.arc
 This is **a dump of the admin database containing users and roles for all databases**, not just the selected database.
 Data and authentication information are captured sequentially for each database, so they are not a single point-in-time snapshot.
 
-Each selected database is checked immediately before its data dump and again before publication. If it disappears, its previous generation is preserved and remaining databases are processed. This checks the database name. Collection changes are allowed, including replacements with new UUIDs. An existing collection with zero documents is valid.
+Each selected database is checked immediately before its data dump and again before publication. Partial backups use the same checks with the account's authorized database list. If the database disappears at either check, its previous generation is preserved and remaining databases are processed. This checks the database name. Collection changes are allowed, including replacements with new UUIDs. An existing collection with zero documents is valid.
 
 Writes during a `per-database` backup may produce a mixture of data from before and after updates.
 If consistency is required, stop writes and schema changes to the target databases or use `full`.
@@ -352,7 +352,11 @@ Retention spools listed keys and modification times to temporary disk before del
 Fixed filenames and previous object versions are not deleted.
 Use S3 Lifecycle rules to manage their retention and clean up incomplete multipart uploads.
 
-Backups stream through archive → ZIP → optional GPG encryption → S3.
+Backups stream through archive → ZIP → optional GPG encryption → S3. If GPG exits successfully with no output, the upload still fails before publication.
+For every MongoDB archive, backup and recovery check the Database Tools archive signature, format version (0.1) and first collection metadata record.
+Database-scoped dumps must identify the selected database in that record, and the authentication archive must identify `admin`.
+A header with no collection metadata is rejected even when the tool reports success. Empty collections and views have metadata and remain valid.
+This check reads only the beginning of the compressed stream. It does not verify that every expected collection was dumped.
 ZIP64 supports entries larger than 4 GiB without storing the entire dump in memory or on temporary disk.
 Even for a 50 GB database, each run reads all selected data to produce a logical backup.
 Duration depends on compression CPU usage, network speed, and database read load.

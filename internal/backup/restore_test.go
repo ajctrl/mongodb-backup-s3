@@ -59,9 +59,9 @@ func TestRestoreDropReconnectsAfterAuth(t *testing.T) {
 					if mode == "per-database" && (!strings.Contains(calls[1], "--nsInclude=admin.*\n") || strings.Contains(calls[1], "--oplogReplay")) {
 						t.Fatalf("auth restore scope: %s", calls[1])
 					}
-					wantInput := "archive bytes for no"
+					wantInput := string(testArchive("app", "probe"))
 					if mode == "per-database" {
-						wantInput = "archive bytes for yes"
+						wantInput = string(testArchive("admin", "probe"))
 					}
 					input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
 					if err != nil || string(input) != wantInput {
@@ -100,7 +100,7 @@ func TestExplicitAuthenticationRestoreAndVersionSelection(t *testing.T) {
 		t.Fatalf("authentication restore used data/oplog filters: %s", calls)
 	}
 	input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
-	if err != nil || string(input) != "archive bytes for yes" {
+	if err != nil || string(input) != string(testArchive("admin", "probe")) {
 		t.Fatalf("authentication restore received the wrong archive on stdin: %q error=%v", input, err)
 	}
 }
