@@ -345,8 +345,9 @@ even if their retention period has elapsed. This also preserves the newest times
 Before any deletion, the uploaded object must be present in the listing with a valid timestamp, and all managed
 objects must have timestamps. The uploaded object's S3 timestamp must fall within the local backup start/end interval,
 with a five-minute tolerance on either side; this accommodates multipart uploads timestamped at initiation.
-If these checks fail or the local clock moves backwards, the saved backup remains available, retention performs no deletions,
-and the command reports failure (scheduled runs log the failure).
+The application checks the order of the local times recorded at backup start, dump start, dump completion and upload completion.
+A detected clock rollback before publication stops the upload. If the clock check or S3 timestamp check fails after publication,
+the saved backup remains available. In either case retention skips deletion for that backup and the command reports failure.
 Retention spools listed keys and modification times to temporary disk before deleting expired generations. It deletes up to 1,000 keys per S3 request and reports individual failures. Keys that XML cannot represent use individual delete requests.
 Fixed filenames and previous object versions are not deleted.
 Use S3 Lifecycle rules to manage their retention and clean up incomplete multipart uploads.

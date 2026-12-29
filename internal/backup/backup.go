@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -95,8 +96,9 @@ func (a *App) backupSelected(ctx context.Context, r commandRunner, source Source
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		started := a.now().UTC()
-		key, err := a.dumpSelectedDatabase(ctx, r, source, db, toolsVersion)
+		d := &databaseDump{name: db, source: source, runner: r, toolsVersion: toolsVersion}
+		d.times.started = a.now().UTC()
+		key, err := a.dumpSelectedDatabase(ctx, d)
 		if err != nil {
 			fmt.Fprintf(a.Err, "Backup failed (%s): %v\n", a.label(db), err)
 			failures = append(failures, err)
@@ -112,8 +114,12 @@ func (a *App) backupSelected(ctx context.Context, r commandRunner, source Source
 			generation, _ := a.Config.generationFromKey(db, key)
 			fmt.Fprintf(a.Out, "To restore %s using your existing restore setup, set BACKUP_FILENAME_MODE=timestamp and run mongodb-backup-s3 restore %s\n", a.label(db), generation)
 		}
-		if days > 0 {
-			if err := a.removeOldBackups(ctx, db, key, started, a.now().UTC(), days); err != nil {
+		if d.times.uploaded.Before(d.times.dumpCompleted) {
+			err := fmt.Errorf("system clock moved backwards during backup of %s; backup saved, retention skipped", a.label(db))
+			failures = append(failures, err)
+			fmt.Fprintln(a.Err, err)
+		} else if days > 0 {
+			if err := a.removeOldBackups(ctx, db, key, d.times.started, d.times.uploaded, days); err != nil {
 				failures = append(failures, err)
 				fmt.Fprintf(a.Err, "Retention failed (%s): %v\n", a.label(db), err)
 			}
@@ -128,9 +134,16 @@ func (a *App) backupSelected(ctx context.Context, r commandRunner, source Source
 	return nil
 }
 
+// Compare wall time at every boundary, even when the clock has caught up
+// again by the time the upload finishes.
+type backupTimes struct {
+	started, dumpStarted, dumpCompleted, uploaded time.Time
+}
+
 // Metadata and both archive streams must all use this database's member.
 // A fallback to primary ends when this dump finishes.
 type databaseDump struct {
+	times          backupTimes
 	name           string
 	source         Source
 	runner         commandRunner
@@ -139,28 +152,28 @@ type databaseDump struct {
 	readPreference string
 }
 
-func (a *App) dumpSelectedDatabase(ctx context.Context, runner commandRunner, source Source, db, toolsVersion string) (string, error) {
+func (a *App) dumpSelectedDatabase(ctx context.Context, d *databaseDump) (string, error) {
 	cfg := a.Config
 	var election bson.ObjectID
 	if cfg.BackupMode == ModePerDatabase && cfg.ReadPreference != "primary" {
-		member, err := source.selectMember(ctx, cfg)
+		member, err := d.source.selectMember(ctx, cfg)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			fmt.Fprintf(a.Err, "Warning: cannot verify %s reads for %q (%v); using the primary for this database.\n", cfg.ReadPreference, db, err)
+			fmt.Fprintf(a.Err, "Warning: cannot verify %s reads for %q (%v); using the primary for this database.\n", cfg.ReadPreference, d.name, err)
 			cfg.ReadPreference = "primary"
-			member, err = source.selectMember(ctx, cfg)
+			member, err = d.source.selectMember(ctx, cfg)
 			if err != nil {
 				return "", fmt.Errorf("verify fallback primary: %w", err)
 			}
 		}
-		source = member.source
-		defer source.Close(context.Background())
-		runner = runner.withURI(member.uri)
+		d.source = member.source
+		defer d.source.Close(context.Background())
+		d.runner = d.runner.withURI(member.uri)
 		election = member.electionID
 	}
-	snapshot, err := source.Inspect(ctx, cfg.BackupMode)
+	snapshot, err := d.source.Inspect(ctx, cfg.BackupMode)
 	if err != nil {
 		return "", err
 	}
@@ -168,12 +181,10 @@ func (a *App) dumpSelectedDatabase(ctx context.Context, runner commandRunner, so
 		return "", errors.New("primary election changed before database dump")
 	}
 	if cfg.BackupMode == ModePartial && (snapshot.ServerVersion == "" || snapshot.FCV == "" || len(snapshot.ReplicaSet) == 0) {
-		fmt.Fprintf(a.Err, "Warning: partial backup of %q has incomplete cluster metadata.\n", db)
+		fmt.Fprintf(a.Err, "Warning: partial backup of %q has incomplete cluster metadata.\n", d.name)
 	}
-	return a.uploadDump(ctx, &databaseDump{
-		name: db, source: source, runner: runner, snapshot: snapshot,
-		toolsVersion: toolsVersion, readPreference: cfg.ReadPreference,
-	})
+	d.snapshot, d.readPreference = snapshot, cfg.ReadPreference
+	return a.uploadDump(ctx, d)
 }
 
 func (a *App) label(db string) string {
@@ -195,8 +206,11 @@ func (a *App) dumpArgs(d *databaseDump, auth bool) []string {
 }
 
 func (a *App) uploadDump(ctx context.Context, d *databaseDump) (string, error) {
-	now := a.now().UTC()
-	key := a.Config.backupKey(d.name, now)
+	d.times.dumpStarted = a.now().UTC()
+	if d.times.dumpStarted.Before(d.times.started) {
+		return "", errors.New("system clock moved backwards before dump")
+	}
+	key := a.Config.backupKey(d.name, d.times.dumpStarted)
 	fmt.Fprintf(a.Out, "Creating and uploading backup: %s (key: %q)\n", a.label(d.name), key)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -207,7 +221,7 @@ func (a *App) uploadDump(ctx context.Context, d *databaseDump) (string, error) {
 	done := make(chan error, 1)
 	go func() {
 		produce := func(ctx context.Context, dst io.Writer) error {
-			return a.writeBundle(ctx, dst, d, now)
+			return a.writeBundle(ctx, dst, d)
 		}
 		err := produceEncrypted(ctx, writer, d.runner, a.Config.Passphrase != "", produce)
 		writer.CloseWithError(err)
@@ -218,5 +232,9 @@ func (a *App) uploadDump(ctx context.Context, d *databaseDump) (string, error) {
 		cancel()
 		reader.CloseWithError(err)
 	}
-	return key, errors.Join(err, <-done)
+	if err := errors.Join(err, <-done); err != nil {
+		return "", err
+	}
+	d.times.uploaded = a.now().UTC()
+	return key, nil
 }

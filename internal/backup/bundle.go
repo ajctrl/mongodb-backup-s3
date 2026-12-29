@@ -54,11 +54,11 @@ func (n *byteCount) Write(p []byte) (int, error) {
 
 // ZIP64 supports unknown stream lengths: no full dump is staged on disk or RAM.
 // The ZIP footer and successful EOF are published only after every component succeeds.
-func (a *App) writeBundle(ctx context.Context, out io.Writer, d *databaseDump, started time.Time) error {
+func (a *App) writeBundle(ctx context.Context, out io.Writer, d *databaseDump) error {
 	z := zip.NewWriter(out)
 	m := Manifest{
 		FormatVersion: 1, Mode: a.Config.BackupMode, Database: d.name,
-		Oplog: a.Config.BackupMode == ModeFull, StartedAt: started,
+		Oplog: a.Config.BackupMode == ModeFull, StartedAt: d.times.dumpStarted,
 		ServerVersion: d.snapshot.ServerVersion, FCV: d.snapshot.FCV,
 		ToolsVersion: d.toolsVersion, ConfigIncluded: a.Config.ConfigDir != "",
 		Files: make(map[string]FileRecord),
@@ -121,6 +121,7 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, d *databaseDump, s
 		return err
 	}
 	m.CompletedAt = a.now().UTC()
+	d.times.dumpCompleted = m.CompletedAt
 	if err := m.validateMetadata(); err != nil {
 		return err
 	}

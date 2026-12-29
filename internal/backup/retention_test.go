@@ -10,6 +10,42 @@ import (
 	"time"
 )
 
+func TestClockRollbackBetweenBackupStagesStopsRetention(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		seconds []int
+	}{
+		{"before dump", []int{0, -1, 60, 90}},
+		{"after dump", []int{0, 1, 120, 90}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, store, _, _ := newAppTest(t, "full")
+			a.Config.KeepDays = "1"
+			start := a.now()
+			old := a.Config.backupKey("", start.Add(-72*time.Hour))
+			store.objects[old], store.modified[old] = []byte("previous"), start.Add(-72*time.Hour)
+			a.now = func() time.Time {
+				offset := tc.seconds[0]
+				tc.seconds = tc.seconds[1:]
+				return start.Add(time.Duration(offset) * time.Second)
+			}
+			err := a.Backup(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "clock moved backwards") {
+				t.Fatalf("clock rollback went undetected: %v", err)
+			}
+			if store.lists != 0 || len(store.deleted) != 0 || string(store.objects[old]) != "previous" {
+				t.Fatal("rollback must preserve the previous backup and skip retention")
+			}
+			if tc.name == "before dump" && store.uploads != 0 {
+				t.Fatal("started an upload after clock rollback")
+			}
+			if tc.name == "after dump" && len(store.objects[store.lastUploadedKey]) == 0 {
+				t.Fatal("lost the completed upload")
+			}
+		})
+	}
+}
+
 func TestRetentionClockSkewPreservesAllBackups(t *testing.T) {
 	for _, skew := range []time.Duration{-48 * time.Hour, 48 * time.Hour} {
 		t.Run(skew.String(), func(t *testing.T) {
