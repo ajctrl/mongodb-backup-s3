@@ -106,8 +106,18 @@ func TestBackupRestore(t *testing.T) {
 		var manifest struct {
 			Excluded []string `json:"excluded_config_collections"`
 		}
-		if err := json.Unmarshal(contents, &manifest); err != nil || !slices.Equal(manifest.Excluded, []string{"businessArchive"}) {
-			t.Fatalf("manifest exclusions %q err=%v", manifest.Excluded, err)
+		if err := json.Unmarshal(contents, &manifest); err != nil {
+			t.Fatal(err)
+		}
+		// Newer servers also create this collection. Expect its disclosure
+		// only when present, and still check the complete sorted list.
+		extra, err := source.Database("config").ListCollectionNames(ctx, bson.M{"name": "queryShapeRepresentativeQueries"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := append([]string{"businessArchive"}, extra...)
+		if !slices.Equal(manifest.Excluded, want) {
+			t.Fatalf("manifest exclusions %q, want %q", manifest.Excluded, want)
 		}
 	})
 
