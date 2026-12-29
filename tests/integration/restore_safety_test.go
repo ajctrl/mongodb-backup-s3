@@ -85,7 +85,21 @@ func TestFCVTransitionRefusesBackupAndDestructiveRestore(t *testing.T) {
 	f := newFixture(t, ctx)
 	src := f.connect(t, f.sourceURI)
 	f.seed(t, src)
-	f.command(t, src.Database("admin"), bson.D{{Key: "setFeatureCompatibilityVersion", Value: "7.0"}, {Key: "confirm", Value: true}})
+	// The fixture starts at the server's default FCV. Use a supported lower
+	// version so the failpoint interrupts a real transition on the destination.
+	var current struct {
+		FCV struct{ Version string } `bson:"featureCompatibilityVersion"`
+	}
+	getFCV := bson.D{{Key: "getParameter", Value: 1}, {Key: "featureCompatibilityVersion", Value: 1}}
+	if err := src.Database("admin").RunCommand(ctx, getFCV).Decode(&current); err != nil {
+		t.Fatal(err)
+	}
+	lower := map[string]string{"8.0": "7.0", "8.3": "8.2", "9.0": "8.3"}[current.FCV.Version]
+	if lower == "" {
+		t.Fatalf("no test downgrade target for FCV %q", current.FCV.Version)
+	}
+	downgrade := bson.D{{Key: "setFeatureCompatibilityVersion", Value: lower}, {Key: "confirm", Value: true}}
+	f.command(t, src.Database("admin"), downgrade)
 	env := map[string]string{"BACKUP_MODE": "per-database", "MONGODB_DATABASE": "app", "S3_PREFIX": "fcv"}
 	f.run(t, env, "backup")
 	dst := f.connect(t, f.targetURI)
@@ -94,7 +108,7 @@ func TestFCVTransitionRefusesBackupAndDestructiveRestore(t *testing.T) {
 	}
 	admin := dst.Database("admin")
 	f.command(t, admin, bson.D{{Key: "configureFailPoint", Value: "failAfterReachingTransitioningState"}, {Key: "mode", Value: "alwaysOn"}})
-	err := admin.RunCommand(ctx, bson.D{{Key: "setFeatureCompatibilityVersion", Value: "7.0"}, {Key: "confirm", Value: true}}).Err()
+	err := admin.RunCommand(ctx, downgrade).Err()
 	if err == nil {
 		t.Fatal("expected interrupted transition")
 	}
