@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -79,9 +80,11 @@ func TestKilledDownloadLeavesNoBackupBytes(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	part := bytes.Repeat([]byte("a"), 1<<20)
+	// Fill transfermanager's 8 MiB write buffer so bytes reach the temporary
+	// file while the rest of the response is still outstanding.
+	part := bytes.Repeat([]byte("a"), 8<<20)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "4194304")
+		w.Header().Set("Content-Length", strconv.Itoa(2*len(part)))
 		w.Header().Set("ETag", `"partial-download"`)
 		if _, err := w.Write(part); err != nil {
 			return
