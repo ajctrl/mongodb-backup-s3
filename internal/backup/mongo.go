@@ -328,8 +328,16 @@ func (s *mongoSource) Databases(ctx context.Context, authorizedOnly bool, name s
 	if err := s.primary().command(ctx, cmd, &result); err != nil {
 		return nil, err
 	}
+	// A missing or null inventory cannot establish that a restore target is
+	// empty. An explicit BSON array with no entries is a valid result.
+	if result.Databases == nil {
+		return nil, errors.New("MongoDB listDatabases returned no databases array")
+	}
 	names := make([]string, 0, len(result.Databases))
 	for _, db := range result.Databases {
+		if db.Name == "" {
+			return nil, errors.New("MongoDB listDatabases returned an entry without a name")
+		}
 		names = append(names, db.Name)
 	}
 	sort.Strings(names)

@@ -14,8 +14,38 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/drivertest"
 )
+
+func TestDatabaseInventoryRequiresArray(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply bson.D
+		valid bool
+	}{
+		{"missing", bson.D{{Key: "ok", Value: 1}}, false},
+		{"null", bson.D{{Key: "ok", Value: 1}, {Key: "databases", Value: nil}}, false},
+		{"empty", bson.D{{Key: "ok", Value: 1}, {Key: "databases", Value: bson.A{}}}, true},
+		{"missing name", bson.D{{Key: "ok", Value: 1}, {Key: "databases", Value: bson.A{bson.M{}}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := options.Client()
+			opts.Deployment = drivertest.NewMockDeployment(tc.reply)
+			client, err := mongo.Connect(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Disconnect(context.Background())
+			s := mongoSource{client: client}
+			names, err := s.Databases(t.Context(), false, "")
+			if (err == nil) != tc.valid || len(names) != 0 {
+				t.Fatalf("inventory=%q err=%v", names, err)
+			}
+		})
+	}
+}
 
 func TestMetadataOptions(t *testing.T) {
 	c := Config{URI: "mongodb://backup:do-not-log@localhost/?replicaSet=rs0", ReadPreference: "secondary"}

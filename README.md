@@ -222,7 +222,8 @@ If consistency is required, stop writes and schema changes to the target databas
 ## Recovering data when a full backup cannot list all databases
 
 A `full` run requests the cluster-wide database list before dumping and again before publishing. If either list contains a name beginning with `__mdb_internal`, the run fails and preserves previous generations. MongoDB Tools excludes those names from full dumps. The full manifest records the final list, including system databases, in `observed_databases`. This field describes the server inventory at the final check. For the internal `config` database, Database Tools includes only `chunks`, `collections`, `databases`, `settings`, `shards`, `tags`, and `version`. The application checks the collection inventory before and after dumping. It warns about excluded names it does not recognize as built-in, records their union in `excluded_config_collections`, and publishes the remaining data. Restore repeats this warning.
-If either request fails, it tries to list the databases visible to the backup account and dumps each
+Backup and restore require a `databases` array from `listDatabases`. A missing or null field, or an entry without a name, fails the inventory check. An empty array is valid.
+If either inventory check fails, the full backup tries to list the databases visible to the backup account and dumps each
 application database separately. Each successful dump is saved under `partial/<DB>/`, even if another
 database fails. The log lists the saved databases. If the visible list is unavailable, no new backup is saved.
 The one-shot command returns exit code 1 even when partial data was saved. Scheduled runs report the
