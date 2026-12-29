@@ -122,6 +122,7 @@ func TestS3SignedRequestsAndFileRoundTrip(t *testing.T) {
 			if r.URL.Query().Get("versionId") != versionID {
 				t.Errorf("version ID changed: %q", r.URL.RawQuery)
 			}
+			w.Header().Set("x-amz-version-id", versionID)
 			w.Header().Set("ETag", `"test-etag"`)
 			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
@@ -430,22 +431,49 @@ func TestS3MissingDownloadFails(t *testing.T) {
 
 }
 
+func TestS3RejectsUnverifiedEmptyVersion(t *testing.T) {
+	s := testS3(t, func(w http.ResponseWriter, r *http.Request) {
+		writeS3Error(w, http.StatusRequestedRangeNotSatisfiable, "InvalidRange")
+	})
+	if err := s.Download(t.Context(), "latest.zip", "requested", downloadTarget(t)); err == nil {
+		t.Fatal("empty download accepted without a verified version")
+	}
+}
+
 func TestS3MultipartDownloadPinsObject(t *testing.T) {
 	payload := bytes.Repeat([]byte("restored-part-"), 1400000)
-	for _, versionID := range []string{"", "old+version/=id"} {
-		t.Run("version="+versionID, func(t *testing.T) {
+	const version = "old+version/=id"
+	for _, tc := range []struct {
+		name, versionID string
+		badPart         int32
+		responseID      string
+	}{
+		{"latest", "", 0, ""},
+		{"versioned", version, 0, ""},
+		{"missing version", version, 1, ""},
+		{"wrong version", version, 1, "different"},
+		{"wrong later version", version, 2, "different"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
 			s := testS3(t, func(w http.ResponseWriter, r *http.Request) {
-				requests.Add(1)
+				part := requests.Add(1)
 				var start, end int
 				if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil || start >= len(payload) {
 					t.Errorf("invalid download range: %q", r.Header.Get("Range"))
 					writeS3Error(w, http.StatusBadRequest, "BadRequest")
 					return
 				}
-				if versionID != "" {
-					if r.URL.Query().Get("versionId") != versionID {
+				if tc.versionID != "" {
+					if r.URL.Query().Get("versionId") != tc.versionID {
 						t.Error("historical version was not requested on every part")
+					}
+					id := tc.versionID
+					if part == tc.badPart {
+						id = tc.responseID
+					}
+					if id != "" {
+						w.Header().Set("x-amz-version-id", id)
 					}
 				} else if start > 0 && r.Header.Get("If-Match") != `"same-object"` {
 					t.Error("latest object was not pinned to its original ETag")
@@ -458,7 +486,14 @@ func TestS3MultipartDownloadPinsObject(t *testing.T) {
 				w.Write(payload[start : end+1])
 			})
 			path := downloadTarget(t)
-			if err := s.Download(context.Background(), "latest.dump", versionID, path); err != nil {
+			err := s.Download(t.Context(), "latest.dump", tc.versionID, path)
+			if tc.badPart != 0 {
+				if err == nil || !strings.Contains(err.Error(), "version") {
+					t.Fatalf("expected version error on request %d, got %v", tc.badPart, err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			body, err := io.ReadAll(path)

@@ -393,6 +393,7 @@ and change the MongoDB URI to the **restore target**.
 In fixed mode, an argument-free restore now selects the newest S3 `LastModified` across the fixed key and timestamped objects
 in the same mode, database and encryption format. It requires permission to list that prefix. Ties use the manifest completion time.
 Use `--version-id` with an immutable S3 ID for a specific fixed version (the mutable ID `null` is rejected), or set `BACKUP_FILENAME_MODE=timestamp` and use the logged generation name for an exact timestamped backup. Keep your usual restore image, network, and mounts. For a per-database restore, select that database in `restore.env`.
+With `--version-id`, every S3 download response, including each byte range, must include the matching `x-amz-version-id` header. A missing or different ID stops recovery before import or extraction.
 Use a provisioned, quiescent restore target. Full restore checks the primary for existing application databases before importing. Without explicit permission, a failed inventory check or any database outside `admin`, `config`, and `local` stops the restore. Keep other writers and administrators off the target through completion, since the check and import are separate operations.
 A restore is not a transaction that rolls back on failure; partially written data remains if it fails.
 

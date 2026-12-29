@@ -143,10 +143,38 @@ func (s *S3) Download(ctx context.Context, key, versionID string, dst io.WriterA
 	if versionID != "" {
 		input.VersionID = aws.String(versionID)
 	}
-	if _, err := s.transfer.DownloadObject(ctx, input); err != nil {
+	out, err := s.transfer.DownloadObject(ctx, input, func(o *transfermanager.Options) {
+		if versionID != "" {
+			o.S3 = &versionedDownloadClient{Client: s.client, versionID: versionID}
+		}
+	})
+	if err != nil {
 		return fmt.Errorf("download S3 object %q: %w", key, err)
 	}
+	// The transfer manager can synthesize an empty result from HTTP 416.
+	if versionID != "" && aws.ToString(out.VersionID) != versionID {
+		return fmt.Errorf("download S3 object %q: cannot verify requested version", key)
+	}
 	return ctx.Err()
+}
+
+// The transfer result only retains metadata from the first range. Check every
+// response before allowing the transfer manager to write its bytes.
+type versionedDownloadClient struct {
+	*s3.Client
+	versionID string
+}
+
+func (c *versionedDownloadClient) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	out, err := c.Client.GetObject(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if aws.ToString(out.VersionId) != c.versionID {
+		out.Body.Close()
+		return nil, errors.New("S3 response version ID is missing or differs from the requested version")
+	}
+	return out, nil
 }
 
 func (s *S3) Walk(ctx context.Context, prefix string, visit func(Object) error) error {
