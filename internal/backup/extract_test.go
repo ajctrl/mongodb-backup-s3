@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,5 +49,35 @@ func TestExtractRefusesUnusableDestinationBeforeListing(t *testing.T) {
 		if err := a.ExtractConfig(t.Context(), dest, nil); err == nil || store.lists != 0 || store.downloadedKey != "" {
 			t.Fatalf("destination %q: err=%v listings=%d", dest, err, store.lists)
 		}
+	}
+}
+
+func TestExtractConfigPrivateAndNoOverwrite(t *testing.T) {
+	z := openTestBundle(t, fixtureBundle(t, ModeFull, nil))
+	if _, err := validateBundle(t.Context(), z, Config{BackupMode: ModeFull}); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "extracted")
+	if err := extractConfiguration(t.Context(), z, t.TempDir(), dest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "data.archive.gz")); !os.IsNotExist(err) {
+		t.Fatal("data archive extracted as configuration")
+	}
+	file := filepath.Join(dest, "config/node1/mongod.conf")
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatal("config permissions not private")
+	}
+	if err := extractConfiguration(t.Context(), z, t.TempDir(), dest); err == nil {
+		t.Fatal("existing destination overwritten")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := validateBundle(ctx, z, Config{BackupMode: ModeFull}); err == nil {
+		t.Fatal("canceled verification accepted")
 	}
 }

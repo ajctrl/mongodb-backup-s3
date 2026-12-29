@@ -3,7 +3,6 @@ package backup
 import (
 	"archive/zip"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,7 @@ func TestLatestRestoreUsesManifestCompletionForS3TimestampTies(t *testing.T) {
 		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
 			a, store, _, _ := newAppTest(t, "full")
 			if encrypted {
-				a.Config.Passphrase = "unit gpg passphrase"
+				a.Config.Passphrase = testGPGPassphrase
 			}
 			base := a.now()
 			for i, id := range []string{strings.Repeat("f", 32), strings.Repeat("0", 32)} {
@@ -48,7 +47,7 @@ func TestTiedRestoreNeverSkipsAnInvalidCandidate(t *testing.T) {
 		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
 			a, store, _, log := newAppTest(t, "full")
 			if encrypted {
-				a.Config.Passphrase = "unit gpg passphrase"
+				a.Config.Passphrase = testGPGPassphrase
 			}
 			for range 2 {
 				if err := a.Backup(t.Context()); err != nil {
@@ -56,9 +55,7 @@ func TestTiedRestoreNeverSkipsAnInvalidCandidate(t *testing.T) {
 				}
 			}
 			store.objects[store.lastUploadedKey] = alterAppTestBundle(t, store.objects[store.lastUploadedKey], "config/mongod.conf")
-			if err := os.WriteFile(log, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			clearAppCommandLog(t, log)
 			if err := a.Restore(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "checksum") {
 				t.Fatalf("invalid tied candidate did not prevent restore: %v", err)
 			}

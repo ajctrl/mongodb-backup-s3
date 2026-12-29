@@ -112,7 +112,7 @@ func TestRetentionAcrossEncryptionChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name, oldSuffix, newSuffix, passphrase string
 	}{
-		{"enable", ".zip", ".zip.gpg", "unit gpg passphrase"},
+		{"enable", ".zip", ".zip.gpg", testGPGPassphrase},
 		{"disable", ".zip.gpg", ".zip", ""},
 	} {
 		for _, ageDays := range []int{6, 7, 8} {

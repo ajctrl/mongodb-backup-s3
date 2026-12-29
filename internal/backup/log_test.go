@@ -78,3 +78,18 @@ func TestDatabaseAndKeyLogsEscapeControlCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretWriterRedactsAcrossChunks(t *testing.T) {
+	var out bytes.Buffer
+	w := newSecretWriter(&out, Config{URI: "mongodb://user:secret@host/", Passphrase: "my-pass"})
+	w.Write([]byte("error mongodb://user:sec"))
+	w.Write([]byte("ret@host/ password=sec"))
+	w.Write([]byte("ret my-pass\n"))
+	w.Flush()
+	if strings.Contains(out.String(), "secret") || strings.Contains(out.String(), "my-pass") || strings.Contains(out.String(), "mongodb://") {
+		t.Fatalf("credentials leaked: %s", out.String())
+	}
+	if !strings.Contains(out.String(), "[REDACTED]") {
+		t.Fatal("expected redaction marker")
+	}
+}

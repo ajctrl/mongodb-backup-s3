@@ -23,8 +23,8 @@ type failingStream struct {
 	err error
 }
 
-// Exercise the real unknown-length upload path with a smaller part-count limit
-// rather than sending 80 GiB. Part sizes still satisfy S3's 5 MiB minimum.
+// Lower the part-count limit to exercise the boundary with a small stream.
+// Part sizes still satisfy S3's 5 MiB minimum.
 func TestStreamingUploadPartCountBoundary(t *testing.T) {
 	const maxParts = 2
 	for _, partMiB := range []int64{5, 6} {
@@ -103,7 +103,7 @@ func TestStreamingUploadRejectsProducerFailure(t *testing.T) {
 					writeS3Error(w, http.StatusBadRequest, "UnexpectedPublication")
 				}
 			})
-			sourceErr := errors.New("mariadb-dump failed after emitting data")
+			sourceErr := errors.New("mongodump failed after emitting data")
 			body := io.NopCloser(failingStream{Reader: bytes.NewReader(make([]byte, size)), err: sourceErr})
 			if err := s.Upload(t.Context(), "latest.dump", body, false); !errors.Is(err, sourceErr) {
 				t.Fatalf("producer failure was lost: %v", err)

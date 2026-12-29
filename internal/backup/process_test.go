@@ -16,7 +16,7 @@ func TestStreamingPathsDrainSlowOutputAfterProcessExit(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("encrypted=%t", encrypted), func(t *testing.T) {
 			a, _, _, _ := newAppTest(t, "full")
-			a.Config.Passphrase = "unit gpg passphrase"
+			a.Config.Passphrase = testGPGPassphrase
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
 			reader, writer := io.Pipe()
@@ -57,7 +57,7 @@ func TestToolCredentialsCannotEnterConfigBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Config.ConfigDir = dir
-	a.Config.Passphrase = "unit gpg passphrase"
+	a.Config.Passphrase = testGPGPassphrase
 	err := a.withRunner(nil, func(r commandRunner) error {
 		for _, name := range []string{"mongodump", "mongorestore", "gpg"} {
 			cmd, closeFiles, err := r.command(t.Context(), name)
@@ -129,7 +129,7 @@ func TestChildCredentialEnvironment(t *testing.T) {
 
 func TestGPGPipelineDescriptorsAndExtractConfiguration(t *testing.T) {
 	a, store, _, log := newAppTest(t, "per-database")
-	a.Config.Passphrase = "unit gpg passphrase"
+	a.Config.Passphrase = testGPGPassphrase
 	t.Setenv("PASSPHRASE", a.Config.Passphrase)
 	t.Setenv("MONGODB_URI", a.Config.URI)
 	if err := a.Backup(t.Context()); err != nil {
@@ -165,7 +165,7 @@ func TestGPGPipelineDescriptorsAndExtractConfiguration(t *testing.T) {
 
 func TestFailedEncryptionNeverPublishesOrRunsRetention(t *testing.T) {
 	a, store, _, _ := newAppTest(t, "per-database")
-	a.Config.Passphrase, a.Config.KeepDays = "unit gpg passphrase", "7"
+	a.Config.Passphrase, a.Config.KeepDays = testGPGPassphrase, "7"
 	oldKey := "unit/per-database/app/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef.zip.gpg"
 	store.objects[oldKey] = []byte("previous encrypted backup")
 	store.modified[oldKey] = a.now().Add(-30 * 24 * time.Hour)
@@ -185,7 +185,7 @@ func TestFailedEncryptionNeverPublishesOrRunsRetention(t *testing.T) {
 
 func TestEmptyGPGOutputPreservesFixedBackup(t *testing.T) {
 	a, store, _, _ := newAppTest(t, "full")
-	a.Config.Passphrase, a.Config.KeepDays = "unit gpg passphrase", "1"
+	a.Config.Passphrase, a.Config.KeepDays = testGPGPassphrase, "1"
 	a.Config.FilenameMode, a.Config.AllowUnversionedOverwrite = FilenameFixed, true
 	key := a.Config.fixedKey("")
 	store.objects[key] = []byte("previous encrypted backup")
@@ -205,7 +205,7 @@ func TestEarlyEncryptionFailureCancelsDumpAndReleasesLock(t *testing.T) {
 	} {
 		t.Run(producer.name, func(t *testing.T) {
 			a, store, _, log := newAppTest(t, "full")
-			a.Config.Passphrase, a.Config.KeepDays = "unit gpg passphrase", "7"
+			a.Config.Passphrase, a.Config.KeepDays = testGPGPassphrase, "7"
 			dir := filepath.Dir(log)
 			t.Setenv("TEST_DUMP_STARTED", filepath.Join(dir, "dump-started"))
 			for name, script := range map[string]string{
@@ -249,13 +249,11 @@ exit 23
 
 func TestFailedDecryptionNeverStartsImport(t *testing.T) {
 	a, _, _, log := newAppTest(t, "per-database")
-	a.Config.Passphrase = "unit gpg passphrase"
+	a.Config.Passphrase = testGPGPassphrase
 	if err := a.Backup(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(log, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	clearAppCommandLog(t, log)
 	t.Setenv("TEST_GPG_FAILURE", "decrypt")
 	if err := a.Restore(t.Context(), nil); err == nil {
 		t.Fatal("failed decryption unexpectedly succeeded")

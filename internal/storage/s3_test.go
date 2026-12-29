@@ -85,11 +85,39 @@ func downloadTarget(t *testing.T) *os.File {
 	return f
 }
 
+func uploadSource(t *testing.T, payload []byte) *os.File {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "backup.dump")
+	if err := os.WriteFile(path, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+// A sparse file triggers multipart upload without allocating a large payload.
+func multipartUploadSource(t *testing.T) *os.File {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "upload-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	if err := f.Truncate(20 * 1024 * 1024); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 func TestS3SignedRequestsAndFileRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	key := "/backup//odd%2Fdatabase_2026-09-12T11:20:30.dump"
 	versionID := "prior+version/with=punctuation"
-	payload := []byte("PostgreSQL custom dump\x00\x01\xff")
+	payload := []byte("MongoDB backup bundle\x00\x01\xff")
 	var uploaded atomic.Value
 	var deleted atomic.Bool
 	s := testS3(t, func(w http.ResponseWriter, r *http.Request) {
@@ -143,11 +171,7 @@ func TestS3SignedRequestsAndFileRoundTrip(t *testing.T) {
 	if err != nil || !enabled {
 		t.Fatalf("versioning = %v, %v", enabled, err)
 	}
-	path := filepath.Join(t.TempDir(), "backup.dump")
-	if err := os.WriteFile(path, payload, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Upload(ctx, key, openUpload(t, path), false); err != nil {
+	if err := s.Upload(ctx, key, uploadSource(t, payload), false); err != nil {
 		t.Fatal(err)
 	}
 	if uploaded.Load() == nil || !bytes.Equal(uploaded.Load().([]byte), payload) {
@@ -367,11 +391,7 @@ func TestS3MultipartUpload(t *testing.T) {
 		}
 	})
 	s.uploadPartSize = partSize
-	path := filepath.Join(t.TempDir(), "large.dump")
-	if err := os.WriteFile(path, payload, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Upload(context.Background(), "large.dump", openUpload(t, path), false); err != nil {
+	if err := s.Upload(context.Background(), "large.dump", uploadSource(t, payload), false); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -404,16 +424,7 @@ func TestS3CanceledMultipartUploadIsAborted(t *testing.T) {
 			writeS3Error(w, http.StatusBadRequest, "BadRequest")
 		}
 	})
-	path := filepath.Join(t.TempDir(), "large.dump")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Truncate(20 * 1024 * 1024); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	if err := s.Upload(ctx, "large.dump", openUpload(t, path), false); err == nil {
+	if err := s.Upload(ctx, "large.dump", multipartUploadSource(t), false); err == nil {
 		t.Fatal("canceled upload succeeded")
 	}
 	if !aborted.Load() {
@@ -614,16 +625,6 @@ func TestS3RespectsConfiguredChecksums(t *testing.T) {
 	if s.client.Options().RequestChecksumCalculation != aws.RequestChecksumCalculationWhenRequired {
 		t.Error("SDK checksum configuration was not preserved")
 	}
-}
-
-func openUpload(t *testing.T, path string) *os.File {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { f.Close() })
-	return f
 }
 
 func TestDeleteBatchPreservesKeysAndReportsItemErrors(t *testing.T) {

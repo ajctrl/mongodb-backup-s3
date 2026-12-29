@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,20 +64,18 @@ func TestS3StalledDownloadTimesOut(t *testing.T) {
 	s := timeoutS3(t, 250*time.Millisecond, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1000")
 		w.Header().Set("ETag", `"test"`)
-		w.Write([]byte("PGDMP"))
+		w.Write([]byte("chunk"))
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
 	path := downloadTarget(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	// The transfer manager includes the part-read error as text rather than
-	// preserving its net.Error type. Verify this is the socket timeout, not
-	// cancellation by the test's outer deadline.
+	// The SDK flattens part-read errors to text. Check that the socket timed
+	// out while the outer context was still active.
 	if err := s.Download(ctx, "key", "", path); err == nil || !strings.Contains(err.Error(), "i/o timeout") || ctx.Err() != nil {
 		t.Fatalf("stalled download: err=%v context=%v", err, ctx.Err())
 	}
-
 }
 
 func TestS3ProgressingDownloadOutlastsIdleTimeout(t *testing.T) {
@@ -184,19 +180,10 @@ func TestS3StalledMultipartUploadIsAborted(t *testing.T) {
 			writeS3Error(w, http.StatusBadRequest, "BadRequest")
 		}
 	})
-	path := filepath.Join(t.TempDir(), "large.dump")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Truncate(20 * 1024 * 1024); err != nil {
-		f.Close()
-		t.Fatal(err)
-	}
-	f.Close()
+	source := multipartUploadSource(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if err := s.Upload(ctx, "large.dump", openUpload(t, path), false); err == nil || ctx.Err() != nil {
+	if err := s.Upload(ctx, "large.dump", source, false); err == nil || ctx.Err() != nil {
 		t.Fatalf("stalled multipart upload: err=%v context=%v", err, ctx.Err())
 	}
 	if !aborted.Load() {

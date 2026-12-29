@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -146,9 +145,7 @@ func TestLinuxDatabaseDiscoveryExclusionAndRestoreScope(t *testing.T) {
 	a.Config.BackupAll, a.Config.Exclude = "false", nil
 	for _, name := range []string{"app", "legacy:db", "literal*db"} {
 		a.Config.Database = name
-		if err := os.WriteFile(log, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		clearAppCommandLog(t, log)
 		if err := a.Restore(t.Context(), nil); err != nil {
 			t.Fatal(err)
 		}

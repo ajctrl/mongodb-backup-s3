@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -102,7 +99,7 @@ func TestRejectDamagedArchiveBeforeImport(t *testing.T) {
 		for _, name := range []string{dataArchive, authArchive} {
 			t.Run(tc.damage+"/"+name, func(t *testing.T) {
 				a, store, _, log := newAppTest(t, "per-database")
-				file := fixtureBundle(t, ModePerDatabase, func(m *Manifest, contents map[string][]byte) {
+				bundle := fixtureBundle(t, ModePerDatabase, func(m *Manifest, contents map[string][]byte) {
 					data := contents[name]
 					switch tc.damage {
 					case "header-only":
@@ -112,16 +109,12 @@ func TestRejectDamagedArchiveBeforeImport(t *testing.T) {
 					case "crc":
 						data[len(data)-8] ^= 1
 					}
-					// Keep the outer ZIP and manifest valid, as at capture time.
+					// Keep the manifest valid so only the archive check can fail.
 					contents[name] = data
-					m.Files[name] = FileRecord{Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+					m.Files[name] = testFileRecord(data)
 				})
 				key := a.Config.backupKey("app", a.now())
-				contents, err := os.ReadFile(file)
-				if err != nil {
-					t.Fatal(err)
-				}
-				store.objects[key], store.modified[key] = contents, a.now()
+				store.objects[key], store.modified[key] = bundle, a.now()
 				if err := a.Restore(t.Context(), nil); err == nil || !strings.Contains(err.Error(), tc.want) || readAppCommandLog(t, log) != "" {
 					t.Fatalf("expected rejection before import: %v", err)
 				}

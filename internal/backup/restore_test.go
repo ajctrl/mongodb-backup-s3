@@ -18,9 +18,7 @@ func TestRestoreDropReconnectsAfterAuth(t *testing.T) {
 				if err := a.Backup(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(log, nil, 0600); err != nil {
-					t.Fatal(err)
-				}
+				clearAppCommandLog(t, log)
 				a.Config.RestoreDrop = true
 				if authFails {
 					t.Setenv("TEST_RESTORE_FAILURE", "yes")
@@ -49,25 +47,23 @@ func TestRestoreDropReconnectsAfterAuth(t *testing.T) {
 				if strings.Contains(calls[0], "--oplogReplay") {
 					t.Fatal("auth preparation must not replay the oplog")
 				}
-				if !authFails {
-					if !strings.Contains(calls[1], "--drop\n") {
-						t.Fatal("restore lost drop option")
-					}
-					if mode == "full" && (!strings.Contains(calls[1], "--oplogReplay\n") || strings.Contains(calls[1], "--nsInclude")) {
-						t.Fatalf("full restore must replay the oplog without namespace filters: %s", calls[1])
-					}
-					if mode == "per-database" && (!strings.Contains(calls[1], "--nsInclude=admin.*\n") || strings.Contains(calls[1], "--oplogReplay")) {
-						t.Fatalf("auth restore scope: %s", calls[1])
-					}
-					wantInput := string(testArchive("app", "probe"))
-					if mode == "per-database" {
-						wantInput = string(testArchive("admin", "probe"))
-					}
-					input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
-					if err != nil || string(input) != wantInput {
-						t.Fatalf("second restore did not receive the reopened archive: %q error=%v", input, err)
-					}
+				if authFails {
+					return
 				}
+				if !strings.Contains(calls[1], "--drop\n") {
+					t.Fatal("restore lost drop option")
+				}
+				if mode == "full" && (!strings.Contains(calls[1], "--oplogReplay\n") || strings.Contains(calls[1], "--nsInclude")) {
+					t.Fatalf("full restore must replay the oplog without namespace filters: %s", calls[1])
+				}
+				if mode == "per-database" && (!strings.Contains(calls[1], "--nsInclude=admin.*\n") || strings.Contains(calls[1], "--oplogReplay")) {
+					t.Fatalf("auth restore scope: %s", calls[1])
+				}
+				database := "app"
+				if mode == "per-database" {
+					database = "admin"
+				}
+				requireRestoreInput(t, database)
 			})
 		}
 	}
@@ -80,9 +76,7 @@ func TestExplicitAuthenticationRestoreAndVersionSelection(t *testing.T) {
 	if err := a.Backup(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(log, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	clearAppCommandLog(t, log)
 	a.Config.RestoreDrop = true
 	if err := a.RestoreAuth(t.Context(), []string{"--version-id", "older-version"}); err != nil {
 		t.Fatal(err)
@@ -99,10 +93,7 @@ func TestExplicitAuthenticationRestoreAndVersionSelection(t *testing.T) {
 	if strings.Contains(calls, "--oplogReplay") || strings.Contains(calls, "--nsInclude=app.*") {
 		t.Fatalf("authentication restore used data/oplog filters: %s", calls)
 	}
-	input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
-	if err != nil || string(input) != string(testArchive("admin", "probe")) {
-		t.Fatalf("authentication restore received the wrong archive on stdin: %q error=%v", input, err)
-	}
+	requireRestoreInput(t, "admin")
 }
 
 func TestRestoreFailureNeverStartsDatabaseImport(t *testing.T) {
@@ -112,9 +103,7 @@ func TestRestoreFailureNeverStartsDatabaseImport(t *testing.T) {
 			if err := a.Backup(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(log, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			clearAppCommandLog(t, log)
 			key := store.lastUploadedKey
 			switch failure {
 			case "download":

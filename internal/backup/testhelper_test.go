@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -18,6 +17,13 @@ import (
 	"github.com/ajctrl/mongodb-backup-s3/internal/storage"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+const testGPGPassphrase = "unit gpg passphrase"
+
+// Keep the store clock fixed when a test changes the app clock to simulate skew.
+func testBackupTime() time.Time {
+	return time.Date(2026, 9, 13, 3, 0, 0, 0, time.UTC)
+}
 
 type appTestSource struct {
 	names       []string
@@ -80,12 +86,12 @@ func (s *appTestStore) Upload(ctx context.Context, key string, body io.ReadClose
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Model S3 multipart completion: failed streams never publish their bytes.
+	// Publish only after the producer has finished and the overwrite check passes.
 	if _, exists := s.objects[key]; exists && !allowOverwrite {
 		return errors.New("PreconditionFailed")
 	}
 	s.objects[key] = b
-	s.modified[key] = time.Date(2026, 9, 13, 3, 0, 0, 0, time.UTC)
+	s.modified[key] = testBackupTime()
 	return nil
 }
 
@@ -159,16 +165,14 @@ func testArchive(database, collection string) []byte {
 	return buf.Bytes()
 }
 
-// Fake command processes exercise the actual process runner, pipes, bundle
-// producer, download staging and restore sequencing without needing MongoDB.
-func newAppTest(t *testing.T, mode string) (*App, *appTestStore, *appTestSource, string) {
+// Run the fake tools as child processes to exercise pipes and file descriptors.
+func installTestTools(t *testing.T, dir string) string {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_EXECUTABLE", exe)
-	dir := t.TempDir()
 	log := filepath.Join(dir, "commands")
 	for name, script := range map[string]string{
 		"mongodump": `#!/bin/sh
@@ -199,8 +203,7 @@ printf '%s\n' "$@" >> "$TEST_COMMAND_LOG"
 cat > "$TEST_RESTORE_INPUT"
 if [ "${TEST_RESTORE_FAILURE:-}" = yes ]; then exit 19; fi
 `,
-		// This deliberately does not encrypt. It tests the real pipe, descriptor
-		// and failure protocol; cryptographic round trips belong to integration.
+		// Pass bytes through unchanged. Integration tests exercise real GPG.
 		"gpg": `#!/bin/sh
 set -eu
 printf 'gpg\n' >> "$TEST_COMMAND_LOG"
@@ -208,7 +211,7 @@ printf '%s\n' "$@" >> "$TEST_COMMAND_LOG"
 test "$1" = --passphrase-fd
 fd="$2"
 IFS= read -r secret < "/dev/fd/$fd" || :
-test "$secret" = 'unit gpg passphrase'
+test "$secret" = '` + testGPGPassphrase + `'
 test -z "${PASSPHRASE+x}"
 test -z "${MONGODB_URI+x}"
 decrypt=no
@@ -236,6 +239,13 @@ fi
 	t.Setenv("TEST_DUMP_FAILURE", "")
 	t.Setenv("TEST_RESTORE_FAILURE", "")
 	t.Setenv("TEST_GPG_FAILURE", "")
+	return log
+}
+
+func newAppTest(t *testing.T, mode string) (*App, *appTestStore, *appTestSource, string) {
+	t.Helper()
+	dir := t.TempDir()
+	log := installTestTools(t, dir)
 	configDir := filepath.Join(dir, "config")
 	if err := os.Mkdir(configDir, 0700); err != nil {
 		t.Fatal(err)
@@ -255,12 +265,30 @@ fi
 	source := &appTestSource{names: []string{"admin", "app", "analytics", "config", "local", "excluded"}}
 	a := New(c, store, io.Discard, io.Discard)
 	a.lockPath = filepath.Join(dir, "lock")
-	a.now = func() time.Time { return time.Date(2026, 9, 13, 3, 0, 0, 0, time.UTC) }
+	a.now = testBackupTime
 	a.newSource = func(context.Context, Config) (Source, error) { return source, nil }
 	a.targetVersions = func(context.Context, Config) (Snapshot, error) {
 		return Snapshot{ServerVersion: "8.0.1", FCV: "8.0"}, nil
 	}
 	return a, store, source, log
+}
+
+func clearAppCommandLog(t *testing.T, path string) {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireRestoreInput(t *testing.T, database string) {
+	t.Helper()
+	input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(input, testArchive(database, "probe")) {
+		t.Fatalf("mongorestore received the wrong archive for %q on stdin", database)
+	}
 }
 
 func readAppCommandLog(t *testing.T, path string) string {
@@ -273,43 +301,4 @@ func readAppCommandLog(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
-}
-
-// Rebuild with a valid ZIP CRC but leave the SHA-256 manifest unchanged. This
-// proves even configuration that is not imported into MongoDB is verified first.
-func alterAppTestBundle(t *testing.T, input []byte, member string) []byte {
-	t.Helper()
-	z, err := zip.NewReader(bytes.NewReader(input), int64(len(input)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var output bytes.Buffer
-	w := zip.NewWriter(&output)
-	for _, file := range z.File {
-		r, err := file.Open()
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := io.ReadAll(r)
-		_ = r.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if file.Name == member {
-			data[0] ^= 1
-		}
-		h := &zip.FileHeader{Name: file.Name, Method: file.Method}
-		h.SetMode(0600)
-		dst, err := w.CreateHeader(h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := dst.Write(data); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return output.Bytes()
 }

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -82,7 +81,7 @@ func TestProtectedFixedRestoresLoggedGenerationAcrossVersioningChanges(t *testin
 	var output bytes.Buffer
 	a.Out = &output
 	a.Config.FilenameMode = "fixed"
-	a.Config.Passphrase = "unit gpg passphrase"
+	a.Config.Passphrase = testGPGPassphrase
 	a.Config.Database = ""
 	a.Config.Databases = []string{"app", "analytics"}
 	store.versions = false
@@ -180,9 +179,7 @@ func TestSameSecondGenerationsRemainIndependentlyRestorable(t *testing.T) {
 		t.Fatal("latest lookup sorted random IDs instead of LastModified")
 	}
 	store.modified[keys[1]] = store.modified[keys[0]]
-	if err := os.WriteFile(log, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	clearAppCommandLog(t, log)
 	if err := a.Restore(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "specify an explicit generation") {
 		t.Fatalf("indistinguishable generations were not rejected: %v", err)
 	}
@@ -217,10 +214,9 @@ func TestModeScopeAndRetentionMatching(t *testing.T) {
 }
 
 func TestMixedEncryptionRestoreAndRetention(t *testing.T) {
-	const passphrase = "unit gpg passphrase"
 	for _, tc := range []struct{ name, old, current string }{
-		{"enable encryption", "", passphrase},
-		{"disable encryption", passphrase, ""},
+		{"enable encryption", "", testGPGPassphrase},
+		{"disable encryption", testGPGPassphrase, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, store, _, _ := newAppTest(t, "full")

@@ -38,9 +38,7 @@ func TestBackupAndRestoreToolModes(t *testing.T) {
 			} else if strings.Contains(calls, "--oplog") || !strings.Contains(calls, "--db=app\n") || !strings.Contains(calls, "--db=admin\n") {
 				t.Fatalf("per-database backup must separately capture data and all auth without oplog: %s", calls)
 			}
-			if err := os.WriteFile(log, nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			clearAppCommandLog(t, log)
 			if err := a.Restore(t.Context(), []string{strings.TrimSuffix(filepath.Base(store.lastUploadedKey), a.Config.fileType())}); err != nil {
 				t.Fatal(err)
 			}
@@ -53,10 +51,7 @@ func TestBackupAndRestoreToolModes(t *testing.T) {
 			if strings.Contains(calls, "--drop\n") {
 				t.Fatal("restore unexpectedly enabled destructive drop by default")
 			}
-			input, err := os.ReadFile(os.Getenv("TEST_RESTORE_INPUT"))
-			if err != nil || string(input) != string(testArchive("app", "probe")) {
-				t.Fatalf("data restore received the wrong archive on stdin: %q error=%v", input, err)
-			}
+			requireRestoreInput(t, "app")
 			if mode == "full" {
 				if !strings.Contains(calls, "--oplogReplay\n") || strings.Contains(calls, "--nsInclude=") {
 					t.Fatalf("full restore flags: %s", calls)
@@ -110,7 +105,7 @@ func TestFailedBackupNeverPublishesOrRunsRetention(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/encrypted=%t", failure, encrypted), func(t *testing.T) {
 				a, store, source, _ := newAppTest(t, "per-database")
 				if encrypted {
-					a.Config.Passphrase = "unit gpg passphrase"
+					a.Config.Passphrase = testGPGPassphrase
 				}
 				a.Config.KeepDays = "7"
 				oldKey := "unit/per-database/app/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef" + a.Config.fileType()

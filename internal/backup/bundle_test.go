@@ -3,38 +3,53 @@ package backup
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
+	"io"
 	"testing"
 	"time"
 )
 
-func fixtureBundle(t *testing.T, mode string, modify func(*Manifest, map[string][]byte)) string {
+func testFileRecord(data []byte) FileRecord {
+	digest := sha256.Sum256(data)
+	return FileRecord{Size: int64(len(data)), SHA256: hex.EncodeToString(digest[:])}
+}
+
+// Apply changes after recording the original hashes so tests can choose
+// whether the modified contents still match the manifest.
+func fixtureBundle(t *testing.T, mode string, modify func(*Manifest, map[string][]byte)) []byte {
 	t.Helper()
-	contents := map[string][]byte{"data.archive.gz": testArchive("app", "probe"), "replica-set.json": []byte(`{"_id":"rs0"}`), "config/node1/mongod.conf": []byte("replication:\n  replSetName: rs0\n")}
-	m := Manifest{FormatVersion: 1, Mode: mode, Oplog: mode == "full", StartedAt: time.Now().Add(-time.Minute), CompletedAt: time.Now(), ServerVersion: "8.0.0", FCV: "8.0", ToolsVersion: "mongodump version: 100.18.0", ConfigIncluded: true, Files: map[string]FileRecord{}}
-	if mode == "per-database" {
+	contents := map[string][]byte{
+		"data.archive.gz":          testArchive("app", "probe"),
+		"replica-set.json":         []byte(`{"_id":"rs0"}`),
+		"config/node1/mongod.conf": []byte("replication:\n  replSetName: rs0\n"),
+	}
+	m := Manifest{
+		FormatVersion:  1,
+		Mode:           mode,
+		Oplog:          mode == ModeFull,
+		StartedAt:      testBackupTime().Add(-time.Minute),
+		CompletedAt:    testBackupTime(),
+		ServerVersion:  "8.0.0",
+		FCV:            "8.0",
+		ToolsVersion:   "mongodump version: 100.18.0",
+		ConfigIncluded: true,
+		Files:          make(map[string]FileRecord),
+	}
+	if mode == ModePerDatabase {
 		m.Database = "app"
 		contents["auth.archive.gz"] = testArchive("admin", "probe")
 	}
 	for name, b := range contents {
-		h := sha256.Sum256(b)
-		m.Files[name] = FileRecord{Size: int64(len(b)), SHA256: hex.EncodeToString(h[:])}
+		m.Files[name] = testFileRecord(b)
 	}
 	if modify != nil {
 		modify(&m, contents)
 	}
-	file := filepath.Join(t.TempDir(), "backup.zip")
-	f, err := os.Create(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	z := zip.NewWriter(f)
+
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
 	for name, b := range contents {
 		w, err := z.Create(name)
 		if err != nil {
@@ -54,28 +69,69 @@ func fixtureBundle(t *testing.T, mode string, modify func(*Manifest, map[string]
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Close(); err != nil {
+	return buf.Bytes()
+}
+
+func openTestBundle(t *testing.T, data []byte) *zip.Reader {
+	t.Helper()
+	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
 		t.Fatal(err)
 	}
-	return file
+	return z
 }
+
+// Recompute the ZIP CRC while leaving the manifest hash unchanged.
+func alterAppTestBundle(t *testing.T, input []byte, member string) []byte {
+	t.Helper()
+	z := openTestBundle(t, input)
+	var output bytes.Buffer
+	w := zip.NewWriter(&output)
+	for _, file := range z.File {
+		r, err := file.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Name == member {
+			data[0] ^= 1
+		}
+		h := &zip.FileHeader{Name: file.Name, Method: file.Method}
+		h.SetMode(0600)
+		dst, err := w.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dst.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return output.Bytes()
+}
+
 func TestBundleChecksInventoryHashesScopeBeforeUse(t *testing.T) {
 	emptyArchive := func(name string) func(*Manifest, map[string][]byte) {
 		return func(m *Manifest, contents map[string][]byte) {
 			contents[name] = nil
-			h := sha256.Sum256(nil)
-			m.Files[name] = FileRecord{Size: 0, SHA256: hex.EncodeToString(h[:])}
+			m.Files[name] = testFileRecord(nil)
 		}
 	}
 	for _, tc := range []struct {
 		name   string
 		modify func(*Manifest, map[string][]byte)
 	}{
-		{"corruption", func(m *Manifest, c map[string][]byte) { c["data.archive.gz"] = []byte("bad data!") }},
+		{"corruption", func(m *Manifest, c map[string][]byte) { c[dataArchive] = []byte("bad data!") }},
 		{"missing config", func(m *Manifest, c map[string][]byte) { delete(c, "config/node1/mongod.conf") }},
-		{"missing auth", func(m *Manifest, c map[string][]byte) { delete(c, "auth.archive.gz") }},
-		{"empty data", emptyArchive("data.archive.gz")},
-		{"empty auth", emptyArchive("auth.archive.gz")},
+		{"missing auth", func(m *Manifest, c map[string][]byte) { delete(c, authArchive) }},
+		{"empty data", emptyArchive(dataArchive)},
+		{"empty auth", emptyArchive(authArchive)},
 		{"wrong mode", func(m *Manifest, c map[string][]byte) { m.Mode = "full" }},
 		{"wrong db", func(m *Manifest, c map[string][]byte) { m.Database = "other" }},
 		{"oplog mismatch", func(m *Manifest, c map[string][]byte) { m.Oplog = true }},
@@ -83,62 +139,10 @@ func TestBundleChecksInventoryHashesScopeBeforeUse(t *testing.T) {
 		{"unknown version", func(m *Manifest, c map[string][]byte) { m.FormatVersion = 2 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := fixtureBundle(t, "per-database", tc.modify)
-			z, err := zip.OpenReader(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer z.Close()
-			if _, err := validateBundle(t.Context(), &z.Reader, Config{BackupMode: "per-database", Database: "app"}); err == nil {
+			z := openTestBundle(t, fixtureBundle(t, ModePerDatabase, tc.modify))
+			if _, err := validateBundle(t.Context(), z, Config{BackupMode: ModePerDatabase, Database: "app"}); err == nil {
 				t.Fatal("invalid bundle accepted")
 			}
 		})
-	}
-}
-func TestExtractConfigPrivateAndNoOverwrite(t *testing.T) {
-	z, err := zip.OpenReader(fixtureBundle(t, "full", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer z.Close()
-	if _, err := validateBundle(t.Context(), &z.Reader, Config{BackupMode: "full"}); err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(t.TempDir(), "extracted")
-	if err := extractConfiguration(t.Context(), &z.Reader, t.TempDir(), dest); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dest, "data.archive.gz")); !os.IsNotExist(err) {
-		t.Fatal("data archive extracted as configuration")
-	}
-	file := filepath.Join(dest, "config/node1/mongod.conf")
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatal("config permissions not private")
-	}
-	if err := extractConfiguration(t.Context(), &z.Reader, t.TempDir(), dest); err == nil {
-		t.Fatal("existing destination overwritten")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := validateBundle(ctx, &z.Reader, Config{BackupMode: "full"}); err == nil {
-		t.Fatal("canceled verification accepted")
-	}
-}
-func TestSecretWriterRedactsAcrossChunks(t *testing.T) {
-	var out bytes.Buffer
-	w := newSecretWriter(&out, Config{URI: "mongodb://user:secret@host/", Passphrase: "my-pass"})
-	w.Write([]byte("error mongodb://user:sec"))
-	w.Write([]byte("ret@host/ password=sec"))
-	w.Write([]byte("ret my-pass\n"))
-	w.Flush()
-	if strings.Contains(out.String(), "secret") || strings.Contains(out.String(), "my-pass") || strings.Contains(out.String(), "mongodb://") {
-		t.Fatalf("credentials leaked: %s", out.String())
-	}
-	if !strings.Contains(out.String(), "[REDACTED]") {
-		t.Fatal("expected redaction marker")
 	}
 }
