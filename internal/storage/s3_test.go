@@ -214,6 +214,8 @@ func TestS3RejectsIncompleteListings(t *testing.T) {
 		{"missing date", "<Contents><Key>old.dump</Key></Contents>"},
 		{"missing key", "<Contents><LastModified>2026-09-12T11:20:30Z</LastModified></Contents>"},
 		{"missing token", "<IsTruncated>true</IsTruncated>"},
+		{"token on final page", "<IsTruncated>false</IsTruncated><NextContinuationToken>next</NextContinuationToken>"},
+		{"token without truncation flag", "<NextContinuationToken>next</NextContinuationToken>"},
 		{"repeated token", "<IsTruncated>true</IsTruncated><NextContinuationToken>again</NextContinuationToken>"},
 		{"unknown encoding", "<EncodingType>unknown</EncodingType>"},
 	} {

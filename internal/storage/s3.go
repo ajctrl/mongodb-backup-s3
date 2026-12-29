@@ -163,6 +163,15 @@ func (s *S3) Walk(ctx context.Context, prefix string, visit func(Object) error) 
 		if page.EncodingType != "" && page.EncodingType != types.EncodingTypeUrl {
 			return fmt.Errorf("S3 list response contains an unsupported key encoding")
 		}
+		// Some stores omit IsTruncated on the last page. A next token
+		// without an explicit true would silently stop the SDK paginator.
+		token := aws.ToString(page.NextContinuationToken)
+		if aws.ToBool(page.IsTruncated) != (token != "") || tokens[token] {
+			return fmt.Errorf("S3 list response contains an invalid continuation token")
+		}
+		if token != "" {
+			tokens[token] = true
+		}
 		for _, object := range page.Contents {
 			// Missing dates must not turn an unknown age into an expired backup.
 			if object.Key == nil || object.LastModified == nil {
@@ -180,13 +189,6 @@ func (s *S3) Walk(ctx context.Context, prefix string, visit func(Object) error) 
 			if err := visit(Object{Key: key, LastModified: *object.LastModified}); err != nil {
 				return err
 			}
-		}
-		if aws.ToBool(page.IsTruncated) {
-			token := aws.ToString(page.NextContinuationToken)
-			if token == "" || tokens[token] {
-				return fmt.Errorf("S3 list response contains an invalid continuation token")
-			}
-			tokens[token] = true
 		}
 	}
 	return nil
