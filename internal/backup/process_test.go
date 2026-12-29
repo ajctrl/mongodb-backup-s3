@@ -183,6 +183,21 @@ func TestFailedEncryptionNeverPublishesOrRunsRetention(t *testing.T) {
 	}
 }
 
+func TestEmptyGPGOutputPreservesFixedBackup(t *testing.T) {
+	a, store, _, _ := newAppTest(t, "full")
+	a.Config.Passphrase, a.Config.KeepDays = "unit gpg passphrase", "1"
+	a.Config.FilenameMode, a.Config.AllowUnversionedOverwrite = FilenameFixed, true
+	key := a.Config.fixedKey("")
+	store.objects[key] = []byte("previous encrypted backup")
+	t.Setenv("TEST_GPG_FAILURE", "empty")
+	if err := a.Backup(t.Context()); err == nil || !strings.Contains(err.Error(), "GPG produced empty output") {
+		t.Fatalf("expected empty encryption output error, got %v", err)
+	}
+	if string(store.objects[key]) != "previous encrypted backup" || store.lists != 0 {
+		t.Fatal("empty encryption output replaced a backup or started retention")
+	}
+}
+
 func TestEarlyEncryptionFailureCancelsDumpAndReleasesLock(t *testing.T) {
 	for _, producer := range []struct{ name, command string }{
 		{"waiting for data", "exec sleep 30"},

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 	"path"
@@ -46,17 +45,11 @@ type Manifest struct {
 	Files                     map[string]FileRecord `json:"files"`
 }
 
-type countingHashWriter struct {
-	dst  io.Writer
-	hash hash.Hash
-	n    int64
-}
+type byteCount int64
 
-func (w *countingHashWriter) Write(p []byte) (int, error) {
-	n, err := w.dst.Write(p)
-	w.hash.Write(p[:n])
-	w.n += int64(n)
-	return n, err
+func (n *byteCount) Write(p []byte) (int, error) {
+	*n += byteCount(len(p))
+	return len(p), nil
 }
 
 // ZIP64 supports unknown stream lengths: no full dump is staged on disk or RAM.
@@ -89,11 +82,12 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, d *databaseDump, s
 		if err != nil {
 			return err
 		}
-		w := &countingHashWriter{dst: dst, hash: sha256.New()}
-		if err := produce(w); err != nil {
+		var size byteCount
+		digest := sha256.New()
+		if err := produce(io.MultiWriter(dst, digest, &size)); err != nil {
 			return err
 		}
-		m.Files[name] = FileRecord{Size: w.n, SHA256: hex.EncodeToString(w.hash.Sum(nil))}
+		m.Files[name] = FileRecord{Size: int64(size), SHA256: hex.EncodeToString(digest.Sum(nil))}
 		return nil
 	}
 	hasMetadata := a.Config.BackupMode != ModePartial || len(d.snapshot.ReplicaSet) > 0

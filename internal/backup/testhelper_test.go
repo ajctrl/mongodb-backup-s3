@@ -168,6 +168,8 @@ done
 if [ "$decrypt" = yes ]; then
   cat
   if [ "${TEST_GPG_FAILURE:-}" = decrypt ]; then exec 1>&-; exit 21; fi
+elif [ "${TEST_GPG_FAILURE:-}" = empty ]; then
+  cat >/dev/null
 else
   cat
   if [ "${TEST_GPG_FAILURE:-}" = encrypt ]; then exec 1>&-; exit 20; fi

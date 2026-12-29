@@ -183,7 +183,8 @@ func produceEncrypted(ctx context.Context, out io.Writer, r commandRunner, encry
 		writer.Close()
 		done <- err
 	}()
-	err = r.runInput(ctx, reader, out, "gpg", "--symmetric", "--batch", "--pinentry-mode", "loopback", "--output", "-")
+	var encryptedBytes byteCount
+	err = r.runInput(ctx, reader, io.MultiWriter(out, &encryptedBytes), "gpg", "--symmetric", "--batch", "--pinentry-mode", "loopback", "--output", "-")
 	// GPG no longer consumes input, even if it exited successfully. Stop both
 	// a dump waiting for server data and a producer blocked writing the pipe.
 	cancel()
@@ -191,5 +192,11 @@ func produceEncrypted(ctx context.Context, out io.Writer, r commandRunner, encry
 	writer.Close()
 	// OS pipes cannot carry producer errors. Join the result before the outer
 	// upload pipe can signal successful EOF and publish the backup.
-	return errors.Join(err, <-done)
+	if err := errors.Join(err, <-done); err != nil {
+		return err
+	}
+	if encryptedBytes == 0 {
+		return errors.New("GPG produced empty output")
+	}
+	return nil
 }
