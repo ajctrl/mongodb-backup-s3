@@ -23,8 +23,7 @@ const metadataTimeout = 30 * time.Second
 // mongodump, so metadata operation timeouts do not limit the duration of a dump.
 type Source interface {
 	Inspect(context.Context, string) (Snapshot, error)
-	primaryView() Source
-	dumpMember(context.Context, string) (string, bson.ObjectID, error)
+	selectMember(context.Context, Config) (dumpMember, error)
 	Databases(ctx context.Context, authorizedOnly bool, name string) ([]string, error)
 	Close(context.Context) error
 }
@@ -40,6 +39,9 @@ type Snapshot struct {
 type mongoSource struct {
 	client *mongo.Client
 	pref   *readpref.ReadPref
+	// A direct member connection borrows the original replica set client
+	// for primary-only commands. Close only owns client.
+	topology *mongo.Client
 }
 
 // NewSource connects to the backup source and verifies the server role with
@@ -58,8 +60,7 @@ func NewSource(ctx context.Context, c Config) (Source, error) {
 	}
 	source := &mongoSource{client: client, pref: pref}
 	// Validate the primary before inventory can select or omit databases.
-	primary := mongoSource{client: client, pref: readpref.Primary()}
-	_, err = primary.replicaPrimary(ctx)
+	_, err = source.primary().replicaPrimary(ctx)
 	if err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
 		defer cancel()
@@ -186,8 +187,7 @@ func (s *mongoSource) Inspect(ctx context.Context, mode string) (Snapshot, error
 	if err != nil {
 		return result, err
 	}
-	primary := mongoSource{client: s.client, pref: readpref.Primary()}
-	result.ElectionID, err = primary.replicaPrimary(ctx)
+	result.ElectionID, err = s.primary().replicaPrimary(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -325,8 +325,7 @@ func (s *mongoSource) Databases(ctx context.Context, authorizedOnly bool, name s
 		cmd = append(cmd, bson.E{Key: "filter", Value: bson.D{{Key: "name", Value: name}}})
 	}
 	// Tools enumerate collections on the primary even for secondary data reads.
-	primary := mongoSource{client: s.client, pref: readpref.Primary()}
-	if err := primary.command(ctx, cmd, &result); err != nil {
+	if err := s.primary().command(ctx, cmd, &result); err != nil {
 		return nil, err
 	}
 	names := make([]string, 0, len(result.Databases))

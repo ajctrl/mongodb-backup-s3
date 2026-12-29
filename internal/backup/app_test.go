@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/ajctrl/mongodb-backup-s3/internal/storage"
-	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 type appTestSource struct {
@@ -33,9 +32,8 @@ func (s *appTestSource) Inspect(context.Context, string) (Snapshot, error) {
 	}
 	return Snapshot{ReplicaSet: []byte(`{"_id":"rs0","members":[{"_id":0,"host":"mongo:27017"}]}`), ServerVersion: "8.0.0", FCV: "8.0"}, nil
 }
-func (s *appTestSource) primaryView() Source { return s }
-func (s *appTestSource) dumpMember(_ context.Context, uri string) (string, bson.ObjectID, error) {
-	return uri, bson.NilObjectID, nil
+func (s *appTestSource) selectMember(_ context.Context, c Config) (dumpMember, error) {
+	return dumpMember{uri: c.URI, source: &appTestSource{names: s.names}}, nil
 }
 func (s *appTestSource) Databases(context.Context, bool, string) ([]string, error) {
 	return s.names, nil
@@ -978,15 +976,18 @@ func alterAppTestBundle(t *testing.T, input []byte, member string) []byte {
 
 type laggingFirstDatabase struct {
 	*appTestSource
-	selections int
+	selections []string
+	members    []*appTestSource
 }
 
-func (s *laggingFirstDatabase) dumpMember(_ context.Context, uri string) (string, bson.ObjectID, error) {
-	s.selections++
-	if s.selections == 1 {
-		return "", bson.NilObjectID, errors.New("replication delayed")
+func (s *laggingFirstDatabase) selectMember(_ context.Context, c Config) (dumpMember, error) {
+	s.selections = append(s.selections, c.ReadPreference)
+	if len(s.selections) == 1 {
+		return dumpMember{}, errors.New("replication delayed")
 	}
-	return uri, bson.NilObjectID, nil
+	member := &appTestSource{names: s.names}
+	s.members = append(s.members, member)
+	return dumpMember{uri: c.URI, source: member}, nil
 }
 
 func TestSecondaryFallbackIsScopedToOneDatabase(t *testing.T) {
@@ -1003,7 +1004,15 @@ func TestSecondaryFallbackIsScopedToOneDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := readAppCommandLog(t, log)
-	if len(store.objects) != 2 || source.selections != 2 || strings.Count(commands, "--readPreference=primary\n") != 2 || strings.Count(commands, "--readPreference=secondary\n") != 2 || !strings.Contains(warnings.String(), "using the primary for this database") {
-		t.Fatalf("unexpected scoped fallback, selections=%d commands=%s", source.selections, commands)
+	if len(store.objects) != 2 || !reflect.DeepEqual(source.selections, []string{"secondary", "primary", "secondary"}) || strings.Count(commands, "--readPreference=primary\n") != 2 || strings.Count(commands, "--readPreference=secondary\n") != 2 || !strings.Contains(warnings.String(), "using the primary for this database") {
+		t.Fatalf("unexpected scoped fallback, selections=%v commands=%s", source.selections, commands)
+	}
+	if src.inspections != 0 || !src.closed || len(source.members) != 2 {
+		t.Fatal("expected a separate metadata connection for each database")
+	}
+	for _, m := range source.members {
+		if m.inspections != 2 || !m.closed {
+			t.Fatalf("member inspections=%d, closed=%v", m.inspections, m.closed)
+		}
 	}
 }

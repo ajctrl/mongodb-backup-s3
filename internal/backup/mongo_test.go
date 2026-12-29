@@ -56,6 +56,40 @@ func TestFallbackPrimaryRequiresRequestedMajoritySnapshot(t *testing.T) {
 	}
 }
 
+func TestMemberInspectionsUsePrimaryForElectionAndInventory(t *testing.T) {
+	connect := func(responses ...bson.D) *mongo.Client {
+		t.Helper()
+		opts := options.Client()
+		opts.Deployment = drivertest.NewMockDeployment(responses...)
+		client, err := mongo.Connect(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Disconnect(context.Background()) })
+		return client
+	}
+	// Each client has only the responses for the commands it should receive.
+	election := bson.NewObjectID()
+	topology := connect(
+		bson.D{{Key: "ok", Value: 1}, {Key: "setName", Value: "rs"}, {Key: "isWritablePrimary", Value: true}, {Key: "electionId", Value: election}},
+		bson.D{{Key: "ok", Value: 1}, {Key: "parsed", Value: bson.M{}}},
+		bson.D{{Key: "ok", Value: 1}, {Key: "databases", Value: bson.A{bson.M{"name": "app"}}}},
+	)
+	member := connect(
+		bson.D{{Key: "ok", Value: 1}, {Key: "version", Value: "9.0.9"}},
+		bson.D{{Key: "ok", Value: 1}, {Key: "featureCompatibilityVersion", Value: bson.M{"version": "9.0"}}},
+		bson.D{{Key: "ok", Value: 1}, {Key: "config", Value: bson.M{"_id": "rs"}}},
+	)
+	source := mongoSource{client: member, pref: readpref.Secondary(), topology: topology}
+	snapshot, err := source.Inspect(t.Context(), "per-database")
+	if err != nil || snapshot.ElectionID != election || snapshot.ServerVersion != "9.0.9" || snapshot.FCV != "9.0" || len(snapshot.ReplicaSet) == 0 {
+		t.Fatalf("member inspection: %+v, %v", snapshot, err)
+	}
+	if err := checkDatabase(t.Context(), &source, "app", false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMetadataOptions(t *testing.T) {
 	c := Config{URI: "mongodb://backup:do-not-log@localhost/?replicaSet=rs0", ReadPreference: "secondary"}
 	opts, pref, err := metadataOptions(c)

@@ -214,21 +214,22 @@ func (a *App) backupSelected(ctx context.Context, r commandRunner, source Source
 func (a App) dumpSelectedDatabase(ctx context.Context, runner commandRunner, source Source, db, toolsVersion string) (string, error) {
 	var election bson.ObjectID
 	if a.Config.BackupMode == "per-database" && a.Config.ReadPreference != "primary" {
-		uri, selectedElection, err := source.dumpMember(ctx, a.Config.URI)
+		member, err := source.selectMember(ctx, a.Config)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 			fmt.Fprintf(a.Err, "Warning: cannot verify %s reads for %q (%v); using the primary for this database.\n", a.Config.ReadPreference, db, err)
-			source = source.primaryView()
 			a.Config.ReadPreference = "primary"
-			uri, selectedElection, err = source.dumpMember(ctx, a.Config.URI)
+			member, err = source.selectMember(ctx, a.Config)
 			if err != nil {
 				return "", fmt.Errorf("verify fallback primary: %w", err)
 			}
 		}
-		runner = runner.withURI(uri)
-		election = selectedElection
+		source = member.source
+		defer source.Close(context.Background())
+		runner = runner.withURI(member.uri)
+		election = member.electionID
 	}
 	snapshot, err := source.Inspect(ctx, a.Config.BackupMode)
 	if err != nil {

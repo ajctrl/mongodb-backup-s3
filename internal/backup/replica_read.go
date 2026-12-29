@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 )
 
@@ -27,8 +28,44 @@ type memberHello struct {
 	}
 }
 
-func (s *mongoSource) primaryView() Source {
-	return &mongoSource{client: s.client, pref: readpref.Primary()}
+func (s *mongoSource) primary() *mongoSource {
+	client := s.topology
+	if client == nil {
+		client = s.client
+	}
+	return &mongoSource{client: client, pref: readpref.Primary()}
+}
+
+type dumpMember struct {
+	uri        string
+	electionID bson.ObjectID
+	source     Source
+}
+
+// Use the same direct URI for both inspections and both mongodump processes.
+// A read preference alone could route each command to a different secondary.
+func (s *mongoSource) selectMember(ctx context.Context, c Config) (dumpMember, error) {
+	reader := s
+	if c.ReadPreference == "primary" {
+		reader = s.primary()
+	}
+	uri, election, err := reader.dumpMember(ctx, c.URI)
+	if err != nil {
+		return dumpMember{}, err
+	}
+	c.URI = uri
+	opts, pref, err := metadataOptions(c)
+	if err != nil {
+		return dumpMember{}, err
+	}
+	client, err := mongo.Connect(opts)
+	if err != nil {
+		return dumpMember{}, metadataError("initialize member connection", err)
+	}
+	return dumpMember{
+		uri: uri, electionID: election,
+		source: &mongoSource{client: client, pref: pref, topology: s.client},
+	}, nil
 }
 
 // Anchor the dump to a single advertised member whose majority snapshot
@@ -36,7 +73,7 @@ func (s *mongoSource) primaryView() Source {
 func (s *mongoSource) dumpMember(ctx context.Context, uri string) (string, bson.ObjectID, error) {
 	ctx, cancel := context.WithTimeout(ctx, metadataTimeout)
 	defer cancel()
-	primary := mongoSource{client: s.client, pref: readpref.Primary()}
+	primary := s.primary()
 	hello := bson.D{{Key: "hello", Value: 1}}
 	var origin memberHello
 	if err := primary.command(ctx, hello, &origin); err != nil {
