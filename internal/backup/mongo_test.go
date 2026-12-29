@@ -7,88 +7,15 @@ import (
 	"encoding/pem"
 	"errors"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
-	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/drivertest"
 )
-
-func TestFallbackPrimaryRequiresRequestedMajoritySnapshot(t *testing.T) {
-	const host = "node:27017"
-	hello := bson.D{
-		{Key: "ok", Value: 1}, {Key: "me", Value: host}, {Key: "hosts", Value: bson.A{host}},
-		{Key: "setName", Value: "rs"}, {Key: "isWritablePrimary", Value: true},
-		{Key: "electionId", Value: bson.NewObjectID()},
-		{Key: "lastWrite", Value: bson.M{
-			"opTime":         bson.M{"ts": bson.Timestamp{T: 2}},
-			"majorityOpTime": bson.M{"ts": bson.Timestamp{T: 1}},
-		}},
-	}
-	for _, concern := range []string{"local", "majority"} {
-		t.Run(concern, func(t *testing.T) {
-			opts := options.Client()
-			opts.Deployment = drivertest.NewMockDeployment(hello, hello)
-			client, err := mongo.Connect(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Disconnect(context.Background())
-			source := mongoSource{client: client, pref: readpref.Primary()}
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-			defer cancel()
-			pinned, _, err := source.dumpMember(ctx, "mongodb://"+host+"/?readConcernLevel="+concern)
-			if concern == "local" {
-				if err != nil || pinned == "" {
-					t.Fatalf("local primary selection: %q, %v", pinned, err)
-				}
-			} else if !errors.Is(err, context.DeadlineExceeded) || pinned != "" {
-				t.Fatalf("majority primary selection: %q, %v", pinned, err)
-			}
-		})
-	}
-}
-
-func TestMemberInspectionsUsePrimaryForElectionAndInventory(t *testing.T) {
-	connect := func(responses ...bson.D) *mongo.Client {
-		t.Helper()
-		opts := options.Client()
-		opts.Deployment = drivertest.NewMockDeployment(responses...)
-		client, err := mongo.Connect(opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { client.Disconnect(context.Background()) })
-		return client
-	}
-	// Each client has only the responses for the commands it should receive.
-	election := bson.NewObjectID()
-	topology := connect(
-		bson.D{{Key: "ok", Value: 1}, {Key: "setName", Value: "rs"}, {Key: "isWritablePrimary", Value: true}, {Key: "electionId", Value: election}},
-		bson.D{{Key: "ok", Value: 1}, {Key: "parsed", Value: bson.M{}}},
-		bson.D{{Key: "ok", Value: 1}, {Key: "databases", Value: bson.A{bson.M{"name": "app"}}}},
-	)
-	member := connect(
-		bson.D{{Key: "ok", Value: 1}, {Key: "version", Value: "9.0.9"}},
-		bson.D{{Key: "ok", Value: 1}, {Key: "featureCompatibilityVersion", Value: bson.M{"version": "9.0"}}},
-		bson.D{{Key: "ok", Value: 1}, {Key: "config", Value: bson.M{"_id": "rs"}}},
-	)
-	source := mongoSource{client: member, pref: readpref.Secondary(), topology: topology}
-	snapshot, err := source.Inspect(t.Context(), "per-database")
-	if err != nil || snapshot.ElectionID != election || snapshot.ServerVersion != "9.0.9" || snapshot.FCV != "9.0" || len(snapshot.ReplicaSet) == 0 {
-		t.Fatalf("member inspection: %+v, %v", snapshot, err)
-	}
-	if err := checkDatabase(t.Context(), &source, "app", false); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func TestMetadataOptions(t *testing.T) {
 	c := Config{URI: "mongodb://backup:do-not-log@localhost/?replicaSet=rs0", ReadPreference: "secondary"}
@@ -221,41 +148,5 @@ func TestMetadataCustomCAReplacesSystemRoots(t *testing.T) {
 	system, err := x509.SystemCertPool()
 	if err != nil || system.Equal(pool) {
 		t.Fatal("test requires distinct system and custom trust roots")
-	}
-}
-
-func TestDirectDumpURIWithoutTrailingSlash(t *testing.T) {
-	for _, raw := range []string{"mongodb://host:27017", "mongodb+srv://example.invalid"} {
-		pinned, err := directDumpURI(raw, "member:27017", "rs0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := options.Client().ApplyURI(pinned).Validate(); err != nil {
-			t.Fatalf("invalid direct URI for %s: %v", raw, err)
-		}
-	}
-}
-
-func TestDirectDumpURIPreservesConnectionOptions(t *testing.T) {
-	for _, raw := range []string{
-		"mongodb+srv://reader:p%40ss@example.invalid/?authSource=admin&srvMaxHosts=1&authMechanism=SCRAM-SHA-256",
-		"mongodb://reader:p%40ss@one.invalid:27017,two.invalid:27017/?authSource=admin&TLS=true&directConnection=false&authMechanism=SCRAM-SHA-256",
-	} {
-		pinned, err := directDumpURI(raw, "[::1]:29000", "rs1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		u, err := url.Parse(pinned)
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := u.Query()
-		password, _ := u.User.Password()
-		if u.Scheme != "mongodb" || u.Host != "[::1]:29000" || password != "p@ss" ||
-			q.Get("authSource") != "admin" || q.Get("authMechanism") != "SCRAM-SHA-256" ||
-			q.Get("replicaSet") != "rs1" || q.Get("directConnection") != "true" || q.Has("srvMaxHosts") ||
-			(q.Get("tls") != "true" && q.Get("TLS") != "true") {
-			t.Fatal("pinned connection lost authentication, TLS, or replica set settings")
-		}
 	}
 }

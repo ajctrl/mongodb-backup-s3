@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -45,6 +44,7 @@ func (a *App) validateRestore(args []string) (string, string, error) {
 	}
 	return "", "", fmt.Errorf("use [generation] in timestamp mode or [--version-id ID] in fixed mode")
 }
+
 func (a *App) Restore(ctx context.Context, args []string) error { return a.restore(ctx, args, false) }
 func (a *App) RestoreAuth(ctx context.Context, args []string) error {
 	if a.Config.BackupMode != "per-database" {
@@ -52,6 +52,7 @@ func (a *App) RestoreAuth(ctx context.Context, args []string) error {
 	}
 	return a.restore(ctx, args, true)
 }
+
 func (a *App) restore(ctx context.Context, args []string, auth bool) error {
 	if err := a.Config.requireRestoreConnection(); err != nil {
 		return err
@@ -157,36 +158,6 @@ func (a *App) restoreArchive(ctx context.Context, r commandRunner, f *zip.File, 
 	}
 	defer archive.Close()
 	return r.runInput(ctx, contextReader{ctx: ctx, r: archive}, a.Out, "mongorestore", args...)
-}
-
-func (a *App) ExtractConfig(ctx context.Context, dest string, args []string) error {
-	if dest == "" {
-		return fmt.Errorf("extract-config requires an output directory")
-	}
-	if _, _, err := a.validateRestore(args); err != nil {
-		return err
-	}
-	dest, err := filepath.Abs(dest)
-	if err != nil {
-		return err
-	}
-	if err := checkConfigDestination(dest); err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(filepath.Dir(dest), ".mongodb-config-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	return a.withRunner(nil, func(r commandRunner) error {
-		return a.withBundle(ctx, args, r, func(z *zip.Reader, _ Manifest) error {
-			if err := extractConfiguration(ctx, z, dir, dest); err != nil {
-				return err
-			}
-			fmt.Fprintln(a.Out, "Configuration extracted; review paths, hosts, permissions and certificates before applying.")
-			return nil
-		})
-	})
 }
 
 func (a *App) withBundle(ctx context.Context, args []string, r commandRunner, action func(*zip.Reader, Manifest) error) error {

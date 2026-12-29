@@ -13,19 +13,17 @@ import (
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 )
 
 type FileRecord struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
 }
+
 type Manifest struct {
 	ExcludedConfigCollections []string              `json:"excluded_config_collections,omitempty"`
 	ObservedDatabases         []string              `json:"observed_databases,omitempty"`
@@ -169,17 +167,6 @@ func (a *App) writeBundle(ctx context.Context, out io.Writer, r commandRunner, s
 	return z.Close()
 }
 
-func checkDatabase(ctx context.Context, source Source, db string, authorizedOnly bool) error {
-	visible, err := source.Databases(ctx, authorizedOnly, db)
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(visible, db) {
-		return fmt.Errorf("database %q is no longer visible", db)
-	}
-	return nil
-}
-
 func (m Manifest) validateMetadata() error {
 	// Even a dump of an empty collection has a nonempty archive header.
 	// Check both when publishing and when reading an existing bundle.
@@ -208,6 +195,7 @@ func safeMember(name string) bool {
 	// JSON replaces invalid UTF-8, which would change the manifest's member keys.
 	return name != "" && utf8.ValidString(name) && !strings.ContainsAny(name, "\\:\x00") && !strings.HasPrefix(name, "/") && path.Clean(name) == name && name != "." && name != ".." && !strings.HasPrefix(name, "../")
 }
+
 func allowedMember(name string) bool {
 	return name == "manifest.json" || name == "replica-set.json" || name == "data.archive.gz" || name == "auth.archive.gz" || strings.HasPrefix(name, "config/")
 }
@@ -311,56 +299,4 @@ func zipMember(z *zip.Reader, name string) (*zip.File, error) {
 		}
 	}
 	return nil, fmt.Errorf("missing backup member %q", name)
-}
-func copyMember(ctx context.Context, f *zip.File, dest string) error {
-	r, err := f.Open()
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	w, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(w, contextReader{ctx: ctx, r: r})
-	return errors.Join(err, w.Close())
-}
-
-func checkConfigDestination(dest string) error {
-	if _, err := os.Lstat(dest); err == nil {
-		return fmt.Errorf("configuration output directory must not already exist")
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	parent, err := os.Stat(filepath.Dir(dest))
-	if err != nil {
-		return err
-	}
-	if !parent.IsDir() {
-		return fmt.Errorf("configuration output parent must be a directory")
-	}
-	return nil
-}
-
-func extractConfiguration(ctx context.Context, z *zip.Reader, dir, dest string) error {
-	for _, f := range z.File {
-		if f.Name != "manifest.json" && f.Name != "replica-set.json" && !strings.HasPrefix(f.Name, "config/") {
-			continue
-		}
-		if !safeMember(f.Name) {
-			return fmt.Errorf("invalid configuration member")
-		}
-		target := filepath.Join(dir, filepath.FromSlash(f.Name))
-		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
-			return err
-		}
-		if err := copyMember(ctx, f, target); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	// Never replace a destination created after the preflight.
-	return unix.Renameat2(unix.AT_FDCWD, dir, unix.AT_FDCWD, dest, unix.RENAME_NOREPLACE)
 }

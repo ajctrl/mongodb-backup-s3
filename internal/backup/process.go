@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -149,4 +150,46 @@ func acquireLock(path string) (*os.File, error) {
 	// Close releases the lock. Never unlink it or explicitly unlock the shared
 	// file description: any surviving child must retain its inherited lock.
 	return file, nil
+}
+
+func (r commandRunner) withURI(uri string) commandRunner {
+	encoded, _ := json.Marshal(uri)
+	r.defaults = "uri: " + string(encoded) + "\n"
+	return r
+}
+
+// A producer failure is propagated as a read error, never as successful EOF.
+func produceEncrypted(ctx context.Context, out io.Writer, r commandRunner, encrypted bool, produce func(context.Context, io.Writer) error) error {
+	if !encrypted {
+		return produce(ctx, out)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Pass a file descriptor directly to GPG. An io.Pipe would make os/exec
+	// wait for a stdin copier blocked on the producer even after GPG exits.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+	defer writer.Close()
+	// Only close the producer's end on cancellation. The reader must remain
+	// open until runInput returns so it cannot race with exec reading its FD.
+	stop := context.AfterFunc(ctx, func() { writer.Close() })
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		err := produce(ctx, writer)
+		writer.Close()
+		done <- err
+	}()
+	err = r.runInput(ctx, reader, out, "gpg", "--symmetric", "--batch", "--pinentry-mode", "loopback", "--output", "-")
+	// GPG no longer consumes input, even if it exited successfully. Stop both
+	// a dump waiting for server data and a producer blocked writing the pipe.
+	cancel()
+	reader.Close()
+	writer.Close()
+	// OS pipes cannot carry producer errors. Join the result before the outer
+	// upload pipe can signal successful EOF and publish the backup.
+	return errors.Join(err, <-done)
 }

@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +122,7 @@ func (s *recordingDeleteStore) DeleteBatch(ctx context.Context, keys []string) e
 	s.batches = append(s.batches, len(keys))
 	return s.appTestStore.DeleteBatch(ctx, keys)
 }
+
 func TestRetentionBatchesAfterValidation(t *testing.T) {
 	a, store, _, _ := newAppTest(t, "full")
 	rec := &recordingDeleteStore{appTestStore: store}
@@ -137,5 +139,28 @@ func TestRetentionBatchesAfterValidation(t *testing.T) {
 	}
 	if !slices.Equal(rec.batches, []int{1000, 1}) || len(store.objects) != 1 {
 		t.Fatalf("delete batches=%v remaining=%d", rec.batches, len(store.objects))
+	}
+}
+
+func TestSuccessfulRetentionIsScopedToSelectedModeAndDatabase(t *testing.T) {
+	a, store, _, _ := newAppTest(t, "per-database")
+	a.Config.KeepDays = "7"
+	old := "unit/per-database/app/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef.zip"
+	for _, key := range []string{
+		old,
+		"unit/per-database/analytics/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef.zip",
+		"unit/full/2026-08-01T00:00:00-0123456789abcdef0123456789abcdef.zip",
+		"unit/per-database/app/latest.zip",
+		"unit/per-database/app/unrelated.zip",
+		"unit/per-database/app/2026-08-01T00:00:00.zip", // Legacy generations are not managed.
+	} {
+		store.objects[key] = []byte("old object")
+		store.modified[key] = a.now().Add(-30 * 24 * time.Hour)
+	}
+	if err := a.Backup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(store.deleted, []string{old}) {
+		t.Fatalf("retention deleted outside the selected timestamp namespace: %v", store.deleted)
 	}
 }
