@@ -27,7 +27,7 @@ jobs:
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
       - uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
         with:
-          renovate-image: ghcr.io/renovatebot/renovate:45@sha256:87409e7131f834be229fcb442141858616b2360a79977538984d1e7aba48068e
+          renovate-image: ghcr.io/renovatebot/renovate:45@sha256:4e8dd3eb428d263a86c5a091135463b23e78ceb05fa91ad8f965bed57daa016f
           token: ${{ steps.app-token.outputs.token }}
         env:
           RENOVATE_REPOSITORIES: '["${{ github.repository }}"]'
